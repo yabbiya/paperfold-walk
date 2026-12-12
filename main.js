@@ -1,4 +1,4 @@
-// 종이 산책 3단계: 테마·동물·낮밤이 있는, 다가가면 펼쳐지는 종이 지형 걷기 (종이 결·그림자 포함)
+// 종이 산책 3단계: 테마·동물·낮밤이 있는, 다가가면 펼쳐지는 종이 지형 걷기
 
 const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.min.js';
 
@@ -7,6 +7,8 @@ const COLORS = {
   body: '#fffdf6',
   bodyLine: '#8a857c',
   nose: '#d9785f',
+  path: '#a9604a', // 붉은 화산송이 흙길
+  pathDark: '#7f4534',
 };
 const PANEL_SIZE = 4; // 종이 면 한 칸의 크기
 const CELLS_AHEAD = 5; // 걷는 방향 앞쪽으로 미리 만들어 둘 칸 수
@@ -15,64 +17,107 @@ const CELLS_SIDE = 4; // 걷는 방향의 양옆으로 유지할 칸 수
 const OPEN_DISTANCE = 8; // 칸의 가장자리가 이 거리 안에 들어오면 펼친다
 const UNFOLD_TIME = 0.5; // 세워진 칸이 펼쳐져 눕는 시간(초)
 const RISE_TIME = 0.3; // 새 칸이 바닥에서 접힌 채 올라오는 시간(초)
-const SHADES = [1, 0.985, 0.97, 0.955]; // 칸마다 섞어 쓰는 옅은 명암
-const FOLD_TONE = 0.42; // 칸 가장자리 선의 밝기 (종이색의 몇 배인지, 작을수록 진함)
-const EDGE_TONE = 0.36; // 소품·동물 모서리 선의 밝기 (그 면의 색의 몇 배인지)
-const GRAIN_PIXELS = 256; // 종이 결 그림의 크기
-const GRAIN_SIZE = 2; // 결 그림 한 장이 덮는 거리. 칸 크기를 나눠떨어지게 해야 이음매가 없다
-const GRAIN_FIBERS = 170; // 결 그림 한 장에 그리는 섬유 가닥 수
+const EDGE_TONE = 0.36; // 바위·얼음·피라미드 모서리 선의 밝기 (그 면의 색의 몇 배인지)
+const GRAIN_PIXELS = 256; // 종이 결 그림과 흙 그림의 크기
+const GRAIN_SIZE = 2; // 종이 결 그림 한 장이 소품에서 덮는 거리
+const GRAIN_FIBERS = 170; // 종이 결 그림 한 장에 그리는 섬유 가닥 수
 const SNOW_DETAIL = 5; // 눈사람의 눈덩이를 얼마나 잘게 나눌지 (클수록 동그랗다)
+const ROUND_SIDES = 28; // 둥근 기둥·원뿔의 둘레를 몇 면으로 나눌지
 const SHADOW_PIXELS = 1024; // 그림자 그림의 크기. 폰이 버거우면 512로 낮춘다
 const SHADOW_STRENGTH = 0.85; // 그림자의 진하기 (0 = 없음, 1 = 햇빛이 완전히 가려짐)
 const THEME_CELLS = 10; // 이만큼 걸어가면 다음 테마로 바뀐다
 const BLEND_CELLS = 3; // 바뀌기 직전, 두 테마가 섞이는 칸 수
 const THEME_STEPS = BLEND_CELLS + 1; // 테마 하나가 갖는 색 단계 (본래 색 + 섞인 색)
-const DECOR_VARIANTS = 8; // 테마마다 미리 만들어 둘 소품 배치 수
+const ITEMS_PER_CELL = 12; // 한 칸에 놓을 수 있는 소품의 최대 수
+const START_CLEARANCE = 2.6; // 출발점에서 이 거리 안에는 큰 소품을 두지 않는다
+const PATH_WIDTH = 0.85; // 숲 오솔길 폭의 절반
+const PATH_SPACING = 28; // 옆 오솔길까지의 거리. 숲 어디로 들어가도 길이 멀지 않게 한다
 const DAY_SECONDS = 180; // 아침→낮→노을→밤 한 바퀴에 걸리는 시간(초)
 const WALK_SPEED = 4; // 1초에 움직이는 거리
+const PLAYER_RADIUS = 0.34; // 부딪힘을 판정할 때 캐릭터를 둥글게 본 반지름
+const SIDESTEP = 0.5; // 정면으로 부딪혔을 때 옆으로 비켜 가는 세기 (0 = 그대로 멈춤)
 const MAX_DRAG = 64; // 이만큼(px) 끌면 최고 속도
 const CAMERA_OFFSET = [0, 5.5, 8]; // 캐릭터 기준 카메라 위치 (좌우, 높이, 뒤쪽)
 
 // 출발점에서 멀어질수록 이 순서로 바뀌고, 끝나면 처음으로 돌아간다.
-// props와 animals의 이름은 createModels()에 있는 모양 이름이다.
+//   soil   바닥의 두 가지 색. 얼룩처럼 부드럽게 섞인다
+//   haze   먼 곳이 하늘색에 잠기는 정도
+//   large  부딪히는 큰 소품. 한 칸의 네 자리 중 fill 비율만큼 채운다
+//   small  밟고 지나가는 작은 소품. 한 칸에 sprinkle개까지 흩뿌린다
+// 소품 이름은 createModels()에 있는 모양 이름이고, 여러 번 적으면 그만큼 자주 나온다.
 const THEMES = [
   {
     name: '사막',
-    paper: '#f8e4ba',
-    dash: '#cb935a',
+    soil: ['#f0d6a6', '#e2bb82'],
     sky: '#f6cd97',
-    props: ['cactus', 'rock', 'dune'],
+    haze: 0.032,
+    large: ['saguaro', 'saguaro', 'barrel', 'barrel', 'prickly', 'prickly', 'rock', 'dune'],
+    fill: 0.5,
+    small: ['pebbles'],
+    sprinkle: 3,
     animals: ['fox'],
     animalChance: 0.16,
   },
   {
     name: '눈밭',
-    paper: '#f5f8fb',
-    dash: '#8fb0c9',
+    soil: ['#f6f9fc', '#dde8f1'],
     sky: '#b9d6ec',
-    props: ['snowTree', 'snowman', 'ice'],
+    haze: 0.032,
+    large: ['snowPine', 'snowPine', 'snowman', 'ice'],
+    fill: 0.56,
+    small: ['snowMound'],
+    sprinkle: 2,
     animals: [],
     animalChance: 0,
   },
   {
     name: '꽃밭',
-    paper: '#eef2cf',
-    dash: '#d98ba6',
+    soil: ['#d3dfa0', '#b5cb80'],
     sky: '#f5c6d3',
-    props: ['daisy', 'tulip', 'bush'],
+    haze: 0.032,
+    large: ['bush'],
+    fill: 0.32,
+    small: ['daisy', 'daisy', 'tulip', 'tulip', 'grass', 'grass', 'grass'],
+    sprinkle: 8,
     animals: [],
     animalChance: 0,
   },
   {
-    name: '소나무 숲',
-    paper: '#d5e0bd',
-    dash: '#6f8f62',
-    sky: '#a9ccb8',
-    props: ['pine', 'pine', 'stump', 'mushroom'],
+    name: '사려니숲',
+    soil: ['#a3b163', '#788a42'],
+    sky: '#cfd9a4',
+    haze: 0.043,
+    large: ['cedar', 'cedar', 'cedar', 'cedar', 'pine', 'pine', 'mossRock'],
+    fill: 1,
+    small: ['fern', 'fern', 'fern', 'fern', 'fern', 'grass', 'grass', 'grass', 'pebbles', 'mushroom', 'stump'],
+    sprinkle: 8,
     animals: ['bear', 'rabbit'],
-    animalChance: 0.24,
+    animalChance: 0.3,
   },
 ];
+const FOREST = 3; // 오솔길과 햇살이 있는 테마의 번호
+
+const FLAT_SHAPES = new Set(['saguaro', 'prickly', 'snowman']);
+
+// 부딪히는 소품과 동물의 충돌 원 [x, z, 반지름]. 캐릭터 키 높이까지의 모양에 맞춘 값이다.
+// 여기에 없는 것(풀, 고사리, 꽃, 자갈, 버섯, 낮은 그루터기)은 그냥 지나갈 수 있다.
+const COLLIDERS = {
+  saguaro: [0, 0, 0.48],
+  barrel: [0, 0, 0.43],
+  prickly: [0, 0, 0.46],
+  rock: [0.1, 0.06, 0.47],
+  dune: [0, 0, 0.45],
+  snowPine: [0, 0, 0.5],
+  snowman: [0, 0, 0.32],
+  ice: [0.12, 0.04, 0.3],
+  bush: [0, 0, 0.4],
+  cedar: [0, 0, 0.3],
+  pine: [0, 0, 0.5],
+  mossRock: [0, 0, 0.47],
+  bear: [0, 0.08, 0.47],
+  rabbit: [0, 0, 0.34],
+  fox: [0, 0, 0.56],
+};
 
 // 하루의 네 때. skyMix는 테마의 하늘색에 sky를 얼마나 섞을지를 뜻한다.
 const DAY_PHASES = [
@@ -112,9 +157,20 @@ async function start() {
   const grain = createPaperGrain(THREE);
   // 바닥을 비스듬히 볼 때 결이 뭉개지지 않게 한다
   grain.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-  const ground = createGround(THREE, reducedMotion, grain);
+  const soil = createSoilTexture(THREE);
+  soil.anisotropy = Math.min(2, grain.anisotropy);
+  // 바닥·나무·빛줄기가 함께 보는 값
+  const atmosphere = {
+    sunbeam: { value: 0 }, // 숲에 햇살이 드는 정도
+    sway: { value: 0 }, // 햇살 조각의 흔들림
+    playerView: { value: new THREE.Vector3() }, // 카메라에서 본 캐릭터의 위치
+  };
+  const ground = createGround(THREE, { reducedMotion, grain, soil, atmosphere });
   scene.add(ground.group);
-  const sky = createSky(THREE, { scene, light, sun, lineMaterials: ground.lineMaterials });
+  const { lineMaterial } = ground;
+  const sky = createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMaterial });
+  const sunbeams = createSunbeams(THREE, atmosphere);
+  scene.add(sunbeams.beams);
   const { player, body } = createPlayer(THREE);
   scene.add(player);
 
@@ -172,6 +228,14 @@ async function start() {
   window.addEventListener('resize', resize);
   resize();
 
+  // 처음 나타나는 순간에 멈칫하지 않도록, 모든 모형을 시작할 때 한 번씩 그려 미리 준비시킨다.
+  // 바로 뒤에 첫 화면을 다시 그리므로 이 그림은 보이지 않는다.
+  ground.warmUp();
+  sunbeams.beams.visible = true;
+  renderer.render(scene, camera);
+  ground.draw(camera, player.position.z);
+  renderer.render(scene, camera);
+
   // ── 매 프레임 갱신 ──
   const cameraOffset = new THREE.Vector3(...CAMERA_OFFSET);
   const cameraFocus = player.position.clone(); // 카메라가 바라보는 지점
@@ -199,6 +263,7 @@ async function start() {
     if (walking) ground.turnToward(direction.x, direction.z, delta);
     velocity.lerp(direction.multiplyScalar(WALK_SPEED), smoothing(12, delta));
     player.position.addScaledVector(velocity, delta);
+    ground.collide(player.position, velocity);
 
     ground.update(player.position.x, player.position.z, delta);
     sky.update(ground.themeStepAt(player.position.x, player.position.z), delta);
@@ -219,7 +284,13 @@ async function start() {
     cameraFocus.lerp(player.position, smoothing(5, delta));
     camera.position.copy(cameraFocus).add(cameraOffset);
     camera.lookAt(cameraFocus.x, 0.6, cameraFocus.z);
+    camera.updateMatrixWorld();
+    atmosphere.playerView.value
+      .set(player.position.x, 0.5, player.position.z)
+      .applyMatrix4(camera.matrixWorldInverse);
     sunShadow.follow(player.position.x, player.position.z);
+    sunbeams.update(player.position);
+    ground.draw(camera, player.position.z);
 
     renderer.render(scene, camera);
   });
@@ -276,89 +347,219 @@ function createPaperGrain(THREE) {
   return texture;
 }
 
+// 흙·모래·이끼의 결 그림. 색이 아니라 세 가지 무늬를 빨강·초록·파랑 칸에 나눠 담는다.
+//   빨강 = 고운 알갱이, 초록 = 구름처럼 큰 얼룩, 파랑 = 드문드문 박힌 부스러기
+// 어느 방향으로 이어 붙여도 이음매가 없다.
+function createSoilTexture(THREE) {
+  const size = GRAIN_PIXELS;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(size, size);
+
+  // 칸마다 정한 값을 부드럽게 이은 무늬. cells번 반복한 뒤 처음으로 돌아온다.
+  const smoothNoise = (x, y, cells, salt) => {
+    const px = (x / size) * cells;
+    const py = (y / size) * cells;
+    const x0 = Math.floor(px);
+    const y0 = Math.floor(py);
+    const ease = (t) => t * t * (3 - 2 * t);
+    const tx = ease(px - x0);
+    const ty = ease(py - y0);
+    const at = (dx, dy) => cellRandom((x0 + dx) % cells, (y0 + dy) % cells, salt);
+    const top = at(0, 0) + (at(1, 0) - at(0, 0)) * tx;
+    const bottom = at(0, 1) + (at(1, 1) - at(0, 1)) * tx;
+    return top + (bottom - top) * ty;
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const fine = cellRandom(x, y, 70) * 0.5 + smoothNoise(x, y, 64, 71) * 0.5;
+      const broad =
+        smoothNoise(x, y, 4, 72) * 0.5 + smoothNoise(x, y, 9, 73) * 0.3 + smoothNoise(x, y, 21, 74) * 0.2;
+      image.data.set([fine * 255, broad * 255, 0, 255], (y * size + x) * 4);
+    }
+  }
+  // 부스러기는 크기가 다른 둥근 점으로 찍는다. 가장자리를 넘는 점은 반대편에 이어 찍는다.
+  for (let i = 0; i < 260; i++) {
+    const centerX = cellRandom(i, 0, 75) * size;
+    const centerY = cellRandom(i, 1, 75) * size;
+    const radius = 0.8 + cellRandom(i, 2, 75) ** 3 * 2.6;
+    const reach = Math.ceil(radius);
+    for (let dy = -reach; dy <= reach; dy++) {
+      for (let dx = -reach; dx <= reach; dx++) {
+        const strength = Math.min(Math.max(radius - Math.hypot(dx, dy), 0), 1);
+        const x = (Math.round(centerX) + dx + size) % size;
+        const y = (Math.round(centerY) + dy + size) % size;
+        const index = (y * size + x) * 4 + 2;
+        image.data[index] = Math.max(image.data[index], strength * 255);
+      }
+    }
+  }
+  context.putImageData(image, 0, 0);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
+// 오솔길의 굽이. 같은 식을 바닥을 칠할 때(PATH_GLSL)와 소품을 놓을 때 함께 쓴다.
+// 숲으로 들어온 방향(앞뒤 또는 좌우)을 따라 길이 이어진다.
+function pathDistance(x, z) {
+  const sideways = Math.abs(x) > Math.abs(z);
+  const along = sideways ? x : z;
+  const across = sideways ? z : x;
+  const bend = 1.9 * Math.sin(along * 0.17) + 0.8 * Math.sin(along * 0.39 + 1.3);
+  const slope = 0.323 * Math.cos(along * 0.17) + 0.312 * Math.cos(along * 0.39 + 1.3);
+  const offset = across - bend;
+  const nearest = offset - PATH_SPACING * Math.round(offset / PATH_SPACING);
+  return Math.abs(nearest) / Math.hypot(1, slope);
+}
+const PATH_GLSL = `
+  float pathDistance(vec2 spot) {
+    vec2 p = abs(spot.x) > abs(spot.y) ? spot.yx : spot;
+    float bend = 1.9 * sin(p.y * 0.17) + 0.8 * sin(p.y * 0.39 + 1.3);
+    float slope = 0.323 * cos(p.y * 0.17) + 0.312 * cos(p.y * 0.39 + 1.3);
+    float offset = p.x - bend;
+    offset -= ${PATH_SPACING.toFixed(1)} * floor(offset / ${PATH_SPACING.toFixed(1)} + 0.5);
+    return abs(offset) / sqrt(1.0 + slope * slope);
+  }`;
+
+// 바닥 재질: 칸마다 색을 정하지 않고 땅 위의 위치로 색을 계산한다.
+// 그래서 칸이 몇 개로 나뉘어 있든 경계 없이 하나의 땅으로 이어진다.
+function createGroundMaterial(THREE, soil, atmosphere) {
+  const material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
+  const colorsOf = (index) => THEMES.map((theme) => new THREE.Color(theme.soil[index]));
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, {
+      soil: { value: soil },
+      soilLight: { value: colorsOf(0) },
+      soilDark: { value: colorsOf(1) },
+      pathLight: { value: new THREE.Color(COLORS.path) },
+      pathDark: { value: new THREE.Color(COLORS.pathDark) },
+      sunbeam: atmosphere.sunbeam,
+      sway: atmosphere.sway,
+    });
+    // spot은 칸이 접혀 서 있을 때도, 펼쳤을 때 놓일 땅 위의 위치를 가리킨다
+    shader.vertexShader = `
+      attribute vec4 hinge;
+      varying vec2 spot;
+      ${shader.vertexShader}`.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      spot = hinge.xy + vec2(
+        position.x * hinge.z + position.z * hinge.w,
+        position.z * hinge.z - position.x * hinge.w
+      );`,
+    );
+    shader.fragmentShader = `
+      uniform sampler2D soil;
+      uniform vec3 soilLight[${THEMES.length}];
+      uniform vec3 soilDark[${THEMES.length}];
+      uniform vec3 pathLight;
+      uniform vec3 pathDark;
+      uniform float sunbeam;
+      uniform float sway;
+      varying vec2 spot;
+      ${PATH_GLSL}
+      ${shader.fragmentShader}`.replace(
+      '#include <map_fragment>',
+      `
+      // 크기가 다른 얼룩을 겹쳐, 같은 무늬가 되풀이되는 것이 보이지 않게 한다
+      float broad = texture2D(soil, spot * 0.061).g * 0.6 + texture2D(soil, spot.yx * 0.023 + 0.37).g * 0.4;
+      vec3 close = texture2D(soil, spot * 0.31).rgb;
+      float patches = smoothstep(0.36, 0.64, broad + (close.g - 0.5) * 0.3);
+
+      // 출발점에서 떨어진 칸 수로 테마를 정하고, 경계는 얼룩을 따라 들쭉날쭉하게 섞는다
+      float away = max(abs(spot.x / ${PANEL_SIZE.toFixed(1)} - 0.5), abs(spot.y / ${PANEL_SIZE.toFixed(1)})) + 0.5;
+      away = max(away + (broad - 0.5) * 2.4, 0.0);
+      float ring = floor(away / ${THEME_CELLS.toFixed(1)});
+      float blend = smoothstep(${(THEME_CELLS - BLEND_CELLS).toFixed(1)}, ${THEME_CELLS.toFixed(1)}, away - ring * ${THEME_CELLS.toFixed(1)});
+      int here = int(mod(ring, ${THEMES.length.toFixed(1)}));
+      int next = int(mod(ring + 1.0, ${THEMES.length.toFixed(1)}));
+      vec3 land = mix(
+        mix(soilLight[here], soilDark[here], patches),
+        mix(soilLight[next], soilDark[next], patches),
+        blend
+      );
+      float forest = (here == ${FOREST} ? 1.0 - blend : 0.0) + (next == ${FOREST} ? blend : 0.0);
+
+      // 붉은 흙길. 가장자리는 흙이 흩어진 것처럼 흐트러뜨린다
+      float edge = pathDistance(spot) + (close.g - 0.5) * 0.55 + (close.r - 0.5) * 0.18;
+      float onPath = (1.0 - smoothstep(${(PATH_WIDTH - 0.12).toFixed(2)}, ${(PATH_WIDTH + 0.1).toFixed(2)}, edge)) * smoothstep(0.3, 0.7, forest);
+      vec3 trail = mix(pathLight, pathDark, smoothstep(0.35, 0.95, edge) * 0.55 + patches * 0.25);
+      land = mix(land, trail, onPath);
+
+      // 고운 알갱이와 부스러기
+      land *= 0.91 + close.r * 0.18;
+      land *= 1.0 - close.b * 0.2;
+
+      // 나뭇잎 사이로 떨어진 햇살 조각
+      float leaves = texture2D(soil, spot * 0.115 + vec2(sway, sway * 0.6)).g;
+      land *= 1.0 + smoothstep(0.52, 0.68, leaves) * forest * sunbeam * 0.45;
+      diffuseColor.rgb *= land;`,
+    );
+  };
+  return material;
+}
+
 // 종이 지형: 캐릭터를 따라 칸을 미리 만들고, 다가가면 펼치고, 지나가면 접어서 지운다
 //
 // 칸 하나의 상태는 숫자 두 개로 나타낸다.
 //   rise   0 = 바닥 아래에 숨음, 1 = 접힌 채 다 올라옴
 //   unfold 0 = 수직으로 서 있음, 1 = 바닥에 펼쳐져 누움
 // 목표만 바꾸면 값이 그쪽으로 움직이므로, 도중에 되돌아 걸어도 튀지 않고 이어진다.
-function createGround(THREE, reducedMotion, grain) {
+//
+// 칸과 소품은 위치(행렬)만 갖고 있고, 그리는 일은 종류마다 하나뿐인 모형이 맡는다.
+// 매 프레임 draw()가 화면에 보이는 것의 위치를 모아 넘기면 종류마다 한 번에 그려진다.
+function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
   const group = new THREE.Group();
-  // 면을 살짝 뒤로 밀어, 겹쳐 있는 접힌 선이 깜빡이지 않게 한다
-  const behindLines = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+  const models = createModels(THREE, grain, atmosphere);
+  for (const { all } of Object.values(models)) group.add(...all);
 
-  // 테마가 섞이는 단계마다 종이색과 점선색을 미리 만들어 둔다
-  const surfaces = [0, 1, 2, 3].map((quarter) => createPanelSurface(THREE, quarter));
-  const looks = [];
-  for (let step = 0; step < THEMES.length * THEME_STEPS; step++) {
-    const paper = mixThemeColor(THREE, 'paper', step);
-    const dash = mixThemeColor(THREE, 'dash', step);
-    looks.push({
-      papers: SHADES.map(
-        (shade) =>
-          new THREE.MeshLambertMaterial({
-            color: paper.clone().multiplyScalar(shade),
-            map: grain,
-            side: THREE.DoubleSide,
-            ...behindLines,
-          }),
-      ),
-      lines: [-1, 1].map((slant) =>
-        createPanelLines(THREE, slant, dash, paper.clone().multiplyScalar(FOLD_TONE)),
-      ),
-    });
-  }
-  const foldLine = new THREE.LineBasicMaterial({ vertexColors: true });
-
-  // 소품과 동물도 시작할 때 모두 만들어 두고, 걷는 중에는 모양만 갈아 끼운다
-  const { decors, animals } = createModels(THREE);
-  const modelPaper = new THREE.MeshLambertMaterial({ vertexColors: true, map: grain, ...behindLines });
-  const modelLine = new THREE.LineBasicMaterial({ vertexColors: true });
+  // 칸의 종이 면. 접는 선이 원점에 오고 종이는 -z 쪽으로 뻗는다.
+  // 아주 조금 크게 만들어, 칸 사이로 실금이 비치지 않게 한다.
+  const panel = new THREE.PlaneGeometry(PANEL_SIZE + 0.01, PANEL_SIZE + 0.01)
+    .rotateX(-Math.PI / 2)
+    .translate(0, 0, -PANEL_SIZE / 2);
+  const largestArea = (CELLS_AHEAD * 2 + 1) ** 2;
+  const hinges = new THREE.InstancedBufferAttribute(new Float32Array(largestArea * 4), 4);
+  hinges.setUsage(THREE.DynamicDrawUsage);
+  panel.setAttribute('hinge', hinges);
+  const land = new THREE.InstancedMesh(
+    panel,
+    createGroundMaterial(THREE, soil, atmosphere),
+    largestArea,
+  );
+  land.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  land.frustumCulled = false;
+  land.receiveShadow = true;
+  group.add(land);
 
   const cells = new Map(); // 지금 화면에 있는 칸
   const pool = []; // 쉬는 칸. 걷는 중에 새로 만들지 않고 여기서 꺼내 쓴다
 
+  // 소품 하나: local은 칸 한가운데를 기준으로 한 자리, world는 칸의 접힘까지 반영한 자리
+  const createItem = () => ({
+    model: null,
+    local: new THREE.Matrix4(),
+    world: new THREE.Matrix4(),
+    tint: new THREE.Color(),
+  });
   function createCell() {
-    const mesh = new THREE.Mesh(surfaces[0], looks[0].papers[0]);
-    mesh.rotation.order = 'YXZ'; // 접는 선의 방향을 먼저 맞춘 뒤 그 선을 축으로 세운다
-    mesh.receiveShadow = true;
-    const lines = new THREE.LineSegments(looks[0].lines[0], foldLine);
-    mesh.add(lines);
-    mesh.visible = false;
-    group.add(mesh);
-
-    // 소품과 동물은 칸 한가운데의 무대에 올린다. 무대의 높이를 0에서 1로 키워 일으켜 세운다.
-    const stage = new THREE.Group();
-    stage.position.z = -PANEL_SIZE / 2;
-    mesh.add(stage);
-    const decor = new THREE.Mesh(decors[0][0].surface, modelPaper);
-    const decorLines = new THREE.LineSegments(decors[0][0].lines, modelLine);
-    decor.add(decorLines);
-    const animalMesh = new THREE.Mesh(animals.fox.surface, modelPaper);
-    const animalLines = new THREE.LineSegments(animals.fox.lines, modelLine);
-    animalMesh.add(animalLines);
-    for (const model of [decor, animalMesh]) {
-      model.castShadow = true;
-      model.receiveShadow = true;
-    }
-    stage.add(decor, animalMesh);
-
-    // 칸이 많으므로, 실제로 움직인 것만 위치 계산을 다시 한다
-    mesh.traverse((object) => {
-      object.matrixAutoUpdate = false;
-      object.updateMatrix();
-    });
-
     return {
-      mesh, lines, stage,
-      decor, decorLines,
-      animalMesh, animalLines,
       column: 0, row: 0, step: 0, opened: false, rise: 0, unfold: 0, delay: 0,
+      hingeX: 0, hingeZ: 0, hingeYaw: 0,
+      pose: new THREE.Matrix4(), // 종이 면의 자세
+      stage: new THREE.Matrix4(), // 소품이 올라서는 무대의 자세
+      items: Array.from({ length: ITEMS_PER_CELL }, createItem),
+      itemCount: 0,
+      colliders: [], // 땅 위 위치로 적은 충돌 원 [x, z, 반지름]
       // 동물의 상태만 따로 둔다. 나중에 움직임을 붙일 때는 이 값만 바꾸면 된다.
-      animal: { kind: null, pose: 'standing', x: 0, z: 0, baseYaw: 0, yaw: 0 },
+      animal: { kind: null, pose: 'standing', x: 0, z: 0, baseYaw: 0, yaw: 0, item: createItem() },
     };
   }
-  const largestArea = (CELLS_AHEAD * 2 + 1) ** 2;
   for (let i = 0; i < largestArea; i++) pool.push(createCell());
 
   const centerX = (column) => (column + 0.5) * PANEL_SIZE;
@@ -392,62 +593,148 @@ function createGround(THREE, reducedMotion, grain) {
     const alongX = Math.abs(dx) > Math.abs(dz);
     const outX = alongX ? Math.sign(dx) : 0;
     const outZ = alongX ? 0 : Math.sign(dz) || -1;
-    cell.mesh.position.set(
-      centerX(cell.column) - (outX * PANEL_SIZE) / 2,
-      0,
-      centerZ(cell.row) - (outZ * PANEL_SIZE) / 2,
-    );
-    cell.mesh.rotation.y = Math.atan2(-outX, -outZ);
-    // 칸이 돌아간 만큼 결을 되돌려, 접는 선이 바뀌어도 결은 제자리에 있게 한다
-    const quarter = Math.round(cell.mesh.rotation.y / (Math.PI / 2));
-    cell.mesh.geometry = surfaces[(quarter + 4) % 4];
-    // 90° 돌린 칸은 대각선도 같이 돌아가므로 반대 모양을 써서 무늬를 유지한다
-    const slant = (cell.column + cell.row) % 2 !== 0;
-    cell.lines.geometry = looks[cell.step].lines[slant !== alongX ? 1 : 0];
-    cell.stage.rotation.y = -cell.mesh.rotation.y; // 접는 선이 바뀌어도 소품은 제자리에 둔다
+    cell.hingeX = centerX(cell.column) - (outX * PANEL_SIZE) / 2;
+    cell.hingeZ = centerZ(cell.row) - (outZ * PANEL_SIZE) / 2;
+    cell.hingeYaw = Math.atan2(-outX, -outZ);
   }
 
-  // 칸에 올릴 소품 묶음과 동물을 고른다
+  // 소품 하나를 칸에 올린다. x, z는 칸 한가운데 기준이다.
+  const position = new THREE.Vector3();
+  const rotation = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const upward = new THREE.Vector3(0, 1, 0);
+  function addItem(cell, name, x, z, yaw, size, shade) {
+    if (cell.itemCount === ITEMS_PER_CELL) return;
+    const item = cell.items[cell.itemCount++];
+    item.model = models[name];
+    item.local.compose(
+      position.set(x, 0, z),
+      rotation.setFromAxisAngle(upward, yaw),
+      scale.setScalar(size),
+    );
+    // 같은 모형이라도 조금씩 다른 색조를 띠게 한다
+    item.tint.setRGB(0.93 + shade * 0.1, 0.95 + shade * 0.05, 0.98 - shade * 0.08);
+  }
+
+  // 칸을 넷으로 나눈 자리. 이웃 칸의 자리와도 2씩 떨어져 있다.
+  const spots = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+
+  // 칸에 올릴 소품과 동물을 고른다
   function dressCell(cell) {
     const { column, row, animal } = cell;
     const random = (salt) => cellRandom(column, row, salt);
+    const cellX = centerX(column);
+    const cellZ = centerZ(row);
     // 섞이는 칸에서는 다음 테마의 소품이 점점 자주 나온다
     const mixed = (cell.step % THEME_STEPS) / THEME_STEPS;
     const current = Math.floor(cell.step / THEME_STEPS);
-    const themeIndex = random(1) < mixed ? (current + 1) % THEMES.length : current;
-    const theme = THEMES[themeIndex];
+    const following = (current + 1) % THEMES.length;
+    const themeFor = (salt) => THEMES[random(salt) < mixed ? following : current];
+    const hasPath = current === FOREST || (mixed > 0 && following === FOREST);
+    const offPath = (x, z, room) => !hasPath || pathDistance(cellX + x, cellZ + z) > PATH_WIDTH + room;
+    cell.itemCount = 0;
+    cell.colliders.length = 0;
+    animal.kind = null;
 
-    const decor = decors[themeIndex][Math.floor(random(2) * DECOR_VARIANTS)];
-    const quarterTurn = Math.floor(random(3) * 4) * (Math.PI / 2);
-    cell.decor.geometry = decor.surface;
-    cell.decorLines.geometry = decor.lines;
-    cell.decor.rotation.y = quarterTurn;
-    cell.decor.updateMatrix();
+    // 네 자리 중 하나에는 큰 소품 대신 동물이 설 수 있다
+    const animalSpot = Math.floor(random(3) * 4);
+    for (const [index, [spotX, spotZ]] of spots.entries()) {
+      const salt = 100 + index * 10;
+      if (Math.hypot(cellX + spotX, cellZ + spotZ) < START_CLEARANCE) continue;
+      const theme = themeFor(salt);
+      if (index === animalSpot && random(4) < theme.animalChance && offPath(spotX, spotZ, 0.5)) {
+        animal.kind = theme.animals[Math.floor(random(5) * theme.animals.length)];
+        animal.pose = 'standing';
+        animal.x = spotX;
+        animal.z = spotZ;
+        animal.baseYaw = (random(6) - 0.5) * 1.6;
+        animal.yaw = animal.baseYaw;
+        animal.item.model = models[animal.kind];
+        continue;
+      }
+      if (random(salt + 1) > theme.fill) continue;
 
-    animal.kind =
-      random(4) < theme.animalChance
-        ? theme.animals[Math.floor(random(5) * theme.animals.length)]
-        : null;
-    cell.animalMesh.visible = animal.kind !== null;
-    if (animal.kind === null) return;
-    // 소품이 없는 빈자리에 세운다
-    const cos = Math.cos(quarterTurn);
-    const sin = Math.sin(quarterTurn);
-    animal.pose = 'standing';
-    animal.x = decor.freeX * cos + decor.freeZ * sin;
-    animal.z = decor.freeZ * cos - decor.freeX * sin;
-    animal.baseYaw = (random(6) - 0.5) * 1.6;
-    animal.yaw = animal.baseYaw;
-    cell.animalMesh.geometry = animals[animal.kind].surface;
-    cell.animalLines.geometry = animals[animal.kind].lines;
-    placeAnimal(cell);
+      const name = theme.large[Math.floor(random(salt + 2) * theme.large.length)];
+      const size = 0.8 + random(salt + 3) * 0.4;
+      // 앞뒤로 납작한 것은 옆모습만 보이지 않게 조금만 돌린다
+      const yaw = (random(salt + 4) - 0.5) * (FLAT_SHAPES.has(name) ? 1.4 : Math.PI * 2);
+      const [offsetX, offsetZ, baseRadius] = COLLIDERS[name];
+      const radius = baseRadius * size;
+      // 충돌 원이 이 범위를 넘지 않으면 어느 소품 사이든 캐릭터가 지나갈 틈이 남는다
+      const room = Math.max(1 - PLAYER_RADIUS - 0.02 - radius, 0);
+      const x = spotX + (random(salt + 5) * 2 - 1) * room;
+      const z = spotZ + (random(salt + 6) * 2 - 1) * room;
+      if (!offPath(x, z, radius + 0.1)) continue;
+      cell.colliders.push([cellX + x, cellZ + z, radius]);
+      // 충돌 원의 중심이 (x, z)에 오도록 소품을 놓는다
+      const shiftX = (offsetX * Math.cos(yaw) + offsetZ * Math.sin(yaw)) * size;
+      const shiftZ = (offsetZ * Math.cos(yaw) - offsetX * Math.sin(yaw)) * size;
+      addItem(cell, name, x - shiftX, z - shiftZ, yaw, size, random(salt + 7));
+    }
+
+    for (let i = 0; i < 8; i++) {
+      const salt = 200 + i * 10;
+      const theme = themeFor(salt);
+      if (i >= theme.sprinkle) continue;
+      const x = (random(salt + 1) - 0.5) * (PANEL_SIZE - 0.2);
+      const z = (random(salt + 2) - 0.5) * (PANEL_SIZE - 0.2);
+      if (!offPath(x, z, 0.2)) continue;
+      const name = theme.small[Math.floor(random(salt + 3) * theme.small.length)];
+      addItem(cell, name, x, z, random(salt + 4) * Math.PI * 2, 0.75 + random(salt + 5) * 0.5, random(salt + 6));
+    }
   }
 
   // 동물의 상태를 화면에 옮긴다
-  function placeAnimal({ animal, animalMesh }) {
-    animalMesh.position.set(animal.x, 0, animal.z);
-    animalMesh.rotation.y = animal.yaw;
-    animalMesh.updateMatrix();
+  function placeAnimal(cell) {
+    const { x, z, yaw, item } = cell.animal;
+    item.local.compose(position.set(x, 0, z), rotation.setFromAxisAngle(upward, yaw), scale.setScalar(1));
+    item.world.multiplyMatrices(cell.stage, item.local);
+  }
+
+  // 캐릭터를 소품과 동물의 바깥으로 밀어내고, 닿은 면을 따라 미끄러지게 한다.
+  // 소품 사이에는 늘 지나갈 틈이 있으므로(dressCell 참고) 한 번에 하나씩만 보면 된다.
+  function pushOut(player, velocity, x, z, radius) {
+    const dx = player.x - x;
+    const dz = player.z - z;
+    const reach = radius + PLAYER_RADIUS;
+    const distance = Math.hypot(dx, dz);
+    if (distance >= reach) return;
+    // 원의 중심에서 캐릭터 쪽을 가리키는 방향
+    const normalX = distance > 0 ? dx / distance : 1;
+    const normalZ = distance > 0 ? dz / distance : 0;
+    player.x += normalX * (reach - distance);
+    player.z += normalZ * (reach - distance);
+
+    const into = -(velocity.x * normalX + velocity.z * normalZ);
+    if (into <= 0) return;
+    // 파고드는 속도는 없애고, 일부를 옆으로 돌려 정면으로 부딪혀도 비켜 가게 한다
+    const side = velocity.z * normalX - velocity.x * normalZ < 0 ? -1 : 1;
+    velocity.x += (normalX - normalZ * side * SIDESTEP) * into;
+    velocity.z += (normalZ + normalX * side * SIDESTEP) * into;
+    velocity.clampLength(0, WALK_SPEED);
+  }
+  function collide(player, velocity) {
+    const column = Math.floor(player.x / PANEL_SIZE);
+    const row = Math.round(player.z / PANEL_SIZE);
+    for (let c = column - 1; c <= column + 1; c++) {
+      for (let r = row - 1; r <= row + 1; r++) {
+        const cell = cells.get(keyOf(c, r));
+        if (!cell) continue;
+        for (const [x, z, radius] of cell.colliders) pushOut(player, velocity, x, z, radius);
+        const { animal } = cell;
+        if (animal.kind === null) continue;
+        const [offsetX, offsetZ, radius] = COLLIDERS[animal.kind];
+        const cos = Math.cos(animal.yaw);
+        const sin = Math.sin(animal.yaw);
+        pushOut(
+          player,
+          velocity,
+          centerX(c) + animal.x + offsetX * cos + offsetZ * sin,
+          centerZ(r) + animal.z + offsetZ * cos - offsetX * sin,
+          radius,
+        );
+      }
+    }
   }
 
   // 제자리에 선 채, 원래 방향에서 조금만 캐릭터 쪽으로 고개를 돌린다
@@ -467,32 +754,43 @@ function createGround(THREE, reducedMotion, grain) {
 
   function addCell(column, row, x, z) {
     const cell = pool.pop() ?? createCell();
-    const random = cellRandom(column, row);
     cell.column = column;
     cell.row = row;
     cell.opened = false;
     cell.rise = 0;
     cell.unfold = 0;
-    cell.delay = random * 1.2; // 한 줄이 동시에 눕지 않고 물결처럼 이어지게 한다
+    cell.delay = cellRandom(column, row) * 1.2; // 한 줄이 동시에 눕지 않고 물결처럼 이어지게 한다
     cell.step = themeStep(column, row);
-    cell.mesh.material = looks[cell.step].papers[Math.floor(random * SHADES.length)];
     placeHinge(cell, x, z);
     dressCell(cell);
     cells.set(keyOf(column, row), cell);
     return cell;
   }
 
+  const euler = new THREE.Euler(0, 0, 0, 'YXZ'); // 접는 선의 방향을 먼저 맞춘 뒤 그 선을 축으로 세운다
+  const stageLocal = new THREE.Matrix4();
+  const easedUnfold = ({ unfold }) => unfold * unfold * (3 - 2 * unfold);
   function applyPose(cell) {
-    const { mesh, stage, rise } = cell;
-    const eased = cell.unfold * cell.unfold * (3 - 2 * cell.unfold);
-    mesh.visible = rise > 0;
-    mesh.rotation.x = (1 - eased) * (Math.PI / 2);
-    mesh.scale.z = Math.max(rise * (2 - rise), 0.001);
-    mesh.updateMatrix();
-    // 종이가 펼쳐지는 만큼 소품도 납작한 상태에서 일어선다
-    stage.visible = eased > 0.02;
-    stage.scale.y = Math.max(eased, 0.02);
-    stage.updateMatrix();
+    const { rise } = cell;
+    const eased = easedUnfold(cell);
+    cell.pose.compose(
+      position.set(cell.hingeX, 0, cell.hingeZ),
+      rotation.setFromEuler(euler.set((1 - eased) * (Math.PI / 2), cell.hingeYaw, 0)),
+      scale.set(1, 1, Math.max(rise * (2 - rise), 0.001)),
+    );
+    // 종이가 펼쳐지는 만큼 소품도 납작한 상태에서 일어선다.
+    // 접는 선이 어느 쪽이든 소품은 제자리에 오도록 무대를 되돌려 놓는다.
+    stageLocal.compose(
+      position.set(0, 0, -PANEL_SIZE / 2),
+      rotation.setFromAxisAngle(upward, -cell.hingeYaw),
+      scale.set(1, Math.max(eased, 0.02), 1),
+    );
+    cell.stage.multiplyMatrices(cell.pose, stageLocal);
+    for (let i = 0; i < cell.itemCount; i++) {
+      const item = cell.items[i];
+      item.world.multiplyMatrices(cell.stage, item.local);
+    }
+    if (cell.animal.kind !== null) placeAnimal(cell);
   }
 
   // 걷는 방향. 손가락이 조금 흔들려도 앞뒤 판단이 바뀌지 않도록 천천히 따라간다.
@@ -556,11 +854,70 @@ function createGround(THREE, reducedMotion, grain) {
         if (cell.unfold === 0) cell.rise = Math.max(rise - riseStep, 0);
       }
       if (cell.rise !== rise || cell.unfold !== unfold) applyPose(cell);
-      if (cell.animal.kind !== null && cell.stage.visible) lookAtPlayer(cell, x, z, delta);
+      if (cell.animal.kind !== null && cell.unfold > 0) lookAtPlayer(cell, x, z, delta);
 
       if (!keep && cell.rise === 0) {
         cells.delete(key);
         pool.push(cell);
+      }
+    }
+  }
+
+  // 화면에 보이는 칸과 소품의 위치를 모아 모형마다 넘긴다
+  const frustum = new THREE.Frustum();
+  const viewProjection = new THREE.Matrix4();
+  const bounds = new THREE.Sphere(new THREE.Vector3(), 5.5); // 칸 하나와 거기서 뻗은 그림자까지
+  function write(mesh, item) {
+    const index = mesh.count;
+    if (index === mesh.instanceMatrix.count) return;
+    item.world.toArray(mesh.instanceMatrix.array, index * 16);
+    item.tint.toArray(mesh.instanceColor.array, index * 3);
+    mesh.count = index + 1;
+  }
+  function stamp(item, playerZ) {
+    const { meshes, front } = item.model;
+    const inFront = front !== null && item.world.elements[14] > playerZ - 1.5;
+    if (inFront) write(front, item);
+    else for (const mesh of meshes) write(mesh, item);
+  }
+  function upload(attribute, count) {
+    attribute.clearUpdateRanges();
+    attribute.addUpdateRange(0, count * attribute.itemSize);
+    attribute.needsUpdate = true;
+  }
+  function warmUp() {
+    for (const { all } of Object.values(models)) {
+      for (const mesh of all) {
+        mesh.count = 1;
+        mesh.visible = true;
+      }
+    }
+  }
+  function draw(camera, playerZ) {
+    frustum.setFromProjectionMatrix(
+      viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
+    );
+    for (const { all } of Object.values(models)) for (const mesh of all) mesh.count = 0;
+    land.count = 0;
+    for (const cell of cells.values()) {
+      if (cell.rise === 0) continue;
+      bounds.center.set(centerX(cell.column), 2, centerZ(cell.row));
+      if (!frustum.intersectsSphere(bounds)) continue;
+      cell.pose.toArray(land.instanceMatrix.array, land.count * 16);
+      hinges.setXYZW(land.count, cell.hingeX, cell.hingeZ, Math.cos(cell.hingeYaw), Math.sin(cell.hingeYaw));
+      land.count += 1;
+      if (easedUnfold(cell) <= 0.02) continue;
+      for (let i = 0; i < cell.itemCount; i++) stamp(cell.items[i], playerZ);
+      if (cell.animal.kind !== null) stamp(cell.animal.item, playerZ);
+    }
+    upload(land.instanceMatrix, land.count);
+    upload(hinges, land.count);
+    for (const { all } of Object.values(models)) {
+      for (const mesh of all) {
+        mesh.visible = mesh.count > 0;
+        if (!mesh.visible) continue;
+        upload(mesh.instanceMatrix, mesh.count);
+        upload(mesh.instanceColor, mesh.count);
       }
     }
   }
@@ -574,229 +931,600 @@ function createGround(THREE, reducedMotion, grain) {
     applyPose(cell);
   }
 
-  return { group, turnToward, update, themeStepAt, lineMaterials: [foldLine, modelLine] };
+  return { group, turnToward, update, collide, warmUp, draw, themeStepAt, lineMaterial: models.rock.meshes[1].material };
 }
 
-// 칸 하나의 종이 면. 접는 선이 원점에 오고 종이는 -z 쪽으로 뻗는다.
-// quarter는 칸을 90°씩 몇 번 돌려 놓을지로, 돌린 뒤에도 결이 옆 칸과 이어지게 맞춘다.
-function createPanelSurface(THREE, quarter) {
-  const surface = new THREE.PlaneGeometry(PANEL_SIZE, PANEL_SIZE)
-    .rotateX(-Math.PI / 2)
-    .translate(0, 0, -PANEL_SIZE / 2);
-  const placed = surface.clone().rotateY(quarter * (Math.PI / 2)).attributes.position;
-  for (let i = 0; i < placed.count; i++) {
-    surface.attributes.uv.setXY(i, placed.getX(i) / GRAIN_SIZE, placed.getZ(i) / GRAIN_SIZE);
-  }
-  return surface;
-}
-
-// 칸 테두리와 대각선 점선. 한 번에 그리도록 색까지 함께 담아 둔다.
-function createPanelLines(THREE, slant, dashColor, fold) {
-  const half = PANEL_SIZE / 2;
-  const points = [];
-  const colors = [];
-  const addLine = (x1, z1, x2, z2, color) => {
-    points.push(x1, 0, z1 - half, x2, 0, z2 - half);
-    colors.push(...color.toArray(), ...color.toArray());
-  };
-  addLine(-half, -half, half, -half, fold);
-  addLine(half, -half, half, half, fold);
-  addLine(half, half, -half, half, fold);
-  addLine(-half, half, -half, -half, fold);
-
-  const dash = 0.16;
-  const gap = 0.12;
-  const length = PANEL_SIZE * Math.SQRT2;
-  for (let at = 0; at < length; at += dash + gap) {
-    const from = (at / length) * PANEL_SIZE - half;
-    const to = (Math.min(at + dash, length) / length) * PANEL_SIZE - half;
-    addLine(from, from * slant, to, to * slant, dashColor);
-  }
-  const lines = new THREE.BufferGeometry();
-  lines.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
-  lines.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  return lines;
-}
-
-// 단계 번호에 해당하는 테마 색 (섞이는 칸이면 다음 테마와 섞은 색)
-function mixThemeColor(THREE, key, step) {
+// 단계 번호에 해당하는 하늘색 (섞이는 칸이면 다음 테마와 섞은 색)
+function mixThemeSky(THREE, step) {
   const current = THEMES[Math.floor(step / THEME_STEPS)];
   const next = THEMES[(Math.floor(step / THEME_STEPS) + 1) % THEMES.length];
-  return new THREE.Color(current[key]).lerp(
-    new THREE.Color(next[key]),
-    (step % THEME_STEPS) / THEME_STEPS,
-  );
+  return new THREE.Color(current.sky).lerp(new THREE.Color(next.sky), (step % THEME_STEPS) / THEME_STEPS);
 }
 
-// 소품과 동물의 모양. 단순 도형에 엣지 라인을 두른 것이다 (눈덩이만 선 없이 매끈하다).
-function createModels(THREE) {
-  // 도형 하나 = [도형, 색, 위치, 회전, 크기]
-  const ball = (radius) => new THREE.IcosahedronGeometry(radius, 1);
-  const snowball = (radius) => {
-    const geometry = new THREE.IcosahedronGeometry(radius, SNOW_DETAIL);
-    geometry.userData.smooth = true; // 각진 면과 모서리 선 없이 둥글게 보이게 한다
+// 소품과 동물의 모형. 종류마다 하나씩만 만들고, 같은 종류는 한 번에 그린다.
+function createModels(THREE, grain, atmosphere) {
+  const { Color, Vector3 } = THREE;
+  const mix = (from, to, ratio) =>
+    new Color(from).lerp(new Color(to), Math.min(Math.max(ratio, 0), 1));
+
+  // ── 기본 도형 ──
+  // edged = 각진 면에 모서리 선을 두른다, smooth = 면을 둥글게 이어 보이게 한다, 그 밖에는 각진 면만 남긴다
+  const edged = (geometry) => {
+    geometry.userData.edged = true;
     return geometry;
   };
-  const stone = (radius) => new THREE.IcosahedronGeometry(radius, 0);
-  const box = (x, y, z) => new THREE.BoxGeometry(x, y, z);
-  const cone = (radius, height, sides) => new THREE.ConeGeometry(radius, height, sides);
-  const tube = (top, bottom, height, sides = 6) =>
-    new THREE.CylinderGeometry(top, bottom, height, sides);
+  const smooth = (geometry) => {
+    geometry.userData.smooth = true;
+    return geometry;
+  };
+  const stone = (radius) => edged(new THREE.IcosahedronGeometry(radius, 0));
+  const crystal = (radius) => edged(new THREE.OctahedronGeometry(radius));
+  const snowball = (radius) => smooth(new THREE.IcosahedronGeometry(radius, SNOW_DETAIL));
+  // 눈·코처럼 작은 공은 덜 잘게 나눠도 둥글어 보인다
+  const orb = (radius) =>
+    smooth(new THREE.IcosahedronGeometry(radius, radius < 0.1 ? 2 : 4));
+  const knob = (radius) => smooth(new THREE.IcosahedronGeometry(radius, 3)); // 자주 나오는 소품용
+  const bead = (radius) => smooth(new THREE.SphereGeometry(radius, 8, 4));
+  const thorn = (radius) => new THREE.TetrahedronGeometry(radius);
+  const stem = (radius, height) =>
+    smooth(new THREE.CylinderGeometry(radius, radius, height, 6, 1, true));
+  const roundCone = (radius, height) => smooth(new THREE.ConeGeometry(radius, height, ROUND_SIDES));
+  const roundTube = (top, bottom, height) =>
+    smooth(new THREE.CylinderGeometry(top, bottom, height, ROUND_SIDES));
+  // 양 끝이 둥근 기둥. length는 둥근 끝을 뺀 길이다.
+  const pill = (radius, length) =>
+    smooth(new THREE.CapsuleGeometry(radius, length, 4, ROUND_SIDES));
+  // 귀·팔·다리처럼 좌우로 하나씩 있는 것 (side는 -1 또는 1)
+  const pair = (make) => [-1, 1].flatMap(make);
 
-  const flower = (petal, x, z, height) => [
-    [tube(0.03, 0.03, height, 4), '#7fa066', [x, height / 2, z]],
-    ...[0, 1, 2, 3, 4].map((i) => {
-      const angle = (i / 5) * Math.PI * 2;
-      return [
-        box(0.17, 0.05, 0.17),
-        petal,
-        [x + Math.sin(angle) * 0.15, height, z + Math.cos(angle) * 0.15],
-        [0.35, angle, 0, 'YXZ'],
-      ];
+  // 그물처럼 짠 면. place(i, j)가 위치를, paint(i, j)가 색을 정한다.
+  // i는 바깥에서 볼 때 오른쪽, j는 위쪽으로 커진다. closed면 좌우 끝을 이어 둥글게 닫는다.
+  function sheet(columns, rows, closed, place, paint) {
+    const positions = [];
+    const colors = [];
+    const indices = [];
+    const width = closed ? columns : columns + 1;
+    for (let j = 0; j <= rows; j++) {
+      for (let i = 0; i < width; i++) {
+        positions.push(...place(i, j));
+        colors.push(...paint(i, j).toArray());
+      }
+    }
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < columns; i++) {
+        const a = j * width + i;
+        const b = j * width + ((i + 1) % width);
+        indices.push(a, b, a + width, b, b + width, a + width);
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    return smooth(geometry);
+  }
+
+  // 완성된 도형의 색을 위치와 면의 방향에 따라 다시 칠한다
+  function painted(geometry, paint) {
+    const { position, normal } = geometry.attributes;
+    const colors = [];
+    for (let i = 0; i < position.count; i++) {
+      const color = paint(position.getX(i), position.getY(i), position.getZ(i), normal.getY(i));
+      colors.push(...color.toArray());
+    }
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    return geometry;
+  }
+
+  // ── 침엽수: 둥근 잎 덩어리가 부채꼴로 겹친 단을 층층이 쌓는다 ──
+  function leafTier({ y, radius, height, petals, twist }, [dark, light], snowy) {
+    const across = 4; // 잎 하나를 좌우로 나누는 수
+    const inner = radius * 0.16;
+    const under = snowy ? mix(dark, '#ffffff', 0.15) : mix(dark, '#1f3320', 0.35);
+    return Array.from({ length: petals }, (_, petal) => {
+      const long = 0.94 + cellRandom(petal, petals, 40) * 0.12; // 잎마다 길이가 조금씩 다르다
+      const place = (i, j) => {
+        const s = (i / across) * 2 - 1;
+        const angle = ((petal + s * 0.54) / petals) * Math.PI * 2 + twist;
+        // 가운데는 길고 양옆은 짧게 해 잎끝을 둥글린다
+        const reach = radius * long * (1 - 0.2 * s * s);
+        const drop = height * (1 - 0.16 * s * s);
+        const puff = (1 - s * s) * radius * 0.09;
+        // 아래에서 위로: 잎 안쪽, 도톰한 잎끝의 아랫면과 윗면, 부푼 가운데, 줄기 쪽
+        const [out, down] = [
+          [reach * 0.4, drop * 0.86],
+          [reach * 0.95, drop + radius * 0.1],
+          [reach, drop],
+          [inner + (reach - inner) * 0.56 + puff * 0.6, drop * 0.45 - puff],
+          [inner, 0],
+        ][j];
+        return [Math.sin(angle) * out, y - down, Math.cos(angle) * out];
+      };
+      const paint = (i, j) => {
+        const s = (i / across) * 2 - 1;
+        if (j === 0) return under;
+        if (j === 1) return new Color(dark);
+        // 잎 가운데와 위쪽은 햇빛을 받은 듯 밝고, 잎 사이 골은 어둡다
+        return mix(dark, light, [0, 0, 0.35, 0.75, 0.5][j] + 0.35 - 0.6 * s * s);
+      };
+      return [sheet(across, 4, false, place, paint)];
+    });
+  }
+  // 밑동이 뿌리로 갈라지며 퍼지는 줄기
+  function trunk(radius, height, roots, [dark, light]) {
+    const around = 20;
+    const levels = [-0.02, 0.03, 0.08, 0.2, 0.36, height]; // 땅에서 잰 높이
+    const lobe = (i) => (0.5 + 0.5 * Math.cos((i / around) * Math.PI * 2 * roots)) ** 1.5;
+    return sheet(
+      around,
+      levels.length - 1,
+      true,
+      (i, j) => {
+        const angle = (i / around) * Math.PI * 2;
+        const flare = Math.max(1 - Math.max(levels[j], 0) / 0.36, 0) ** 2.4;
+        const out = radius * (1 - 0.2 * (levels[j] / height) + flare * (0.2 + 1.25 * lobe(i)));
+        return [Math.sin(angle) * out, levels[j], Math.cos(angle) * out];
+      },
+      (i, j) => mix(dark, light, 0.25 + 0.5 * cellRandom(i, 0, 41) + (j < 2 ? -0.2 : 0)),
+    );
+  }
+  const bark = ['#6f4a33', '#a9744f'];
+  // trunkHeight는 가장 아래 잎끝이 놓이는 높이, top은 나무 꼭대기의 높이다
+  function conifer({ radius, trunkHeight, trunkRadius, top, tiers, petals, leaves, snowy = false }) {
+    const step = (top - trunkHeight) / (tiers + 0.35);
+    const layers = Array.from({ length: tiers }, (_, i) => {
+      const ratio = i / (tiers - 1);
+      const height = step * 1.35;
+      // 위로 갈수록 새잎처럼 밝아진다
+      const colors = leaves.map((leaf) => mix(leaf, snowy ? '#ffffff' : '#a9c95c', ratio * 0.45));
+      const tier = {
+        y: trunkHeight + step * i + height,
+        radius: radius * (1 - ratio * 0.56),
+        height,
+        petals: petals - i,
+        twist: i * 0.37,
+      };
+      return leafTier(tier, colors, snowy);
+    });
+    return [[trunk(trunkRadius, trunkHeight + step, 5, bark)], ...layers.flat()];
+  }
+
+  // ── 선인장 ──
+  // 세로 주름이 잡힌 기둥. rows는 아래에서 위로 [가로 위치, 높이, 굵기]를 적은 것이다.
+  function ribbed(rows, ribs, depth = 0.17) {
+    const around = ribs * 4;
+    const groove = (i) => Math.cos((i / around) * Math.PI * ribs) ** 4;
+    return sheet(
+      around,
+      rows.length - 1,
+      true,
+      (i, j) => {
+        const [x, y, radius] = rows[j];
+        const before = rows[Math.max(j - 1, 0)];
+        const after = rows[Math.min(j + 1, rows.length - 1)];
+        const length = Math.hypot(after[0] - before[0], after[1] - before[1]);
+        // 기둥이 굽은 방향에 맞춰 단면을 기울인다
+        const tiltX = (after[1] - before[1]) / length;
+        const tiltY = -(after[0] - before[0]) / length;
+        const angle = (i / around) * Math.PI * 2;
+        const out = radius * (1 - depth * groove(i));
+        const side = Math.cos(angle) * out;
+        return [x + tiltX * side, y + tiltY * side, -Math.sin(angle) * out];
+      },
+      (i) => mix('#86ac58', '#4f7a3c', groove(i) * 1.1),
+    );
+  }
+  // 능선을 따라 박힌 가시. ribbed와 같은 rows를 받는다.
+  const spines = (rows, ribs, everyRib) =>
+    rows.flatMap(([x, y, radius], j) =>
+      Array.from({ length: Math.floor(ribs / everyRib) }, (_, i) => {
+        const angle = ((i * everyRib + 0.5) / ribs) * Math.PI * 2;
+        const at = [x + Math.cos(angle) * radius, y, -Math.sin(angle) * radius];
+        return [thorn(0.03), '#f1dfa4', at, [i, j, 1]];
+      }),
+    );
+  // 꽃잎을 두 겹으로 두른 꽃. lean이 클수록 활짝 벌어진다.
+  const blossom = (color, heart, [x, y, z], size, petals, lean) => [
+    ...[0, 1].flatMap((layer) =>
+      Array.from({ length: petals - layer * 2 }, (_, i) => {
+        const angle = ((i + layer * 0.5) / (petals - layer * 2)) * Math.PI * 2;
+        const tilt = lean * (1 - layer * 0.45);
+        const out = size * (0.2 + Math.sin(tilt) * 0.55);
+        return [
+          bead(size * 0.6),
+          mix(color, '#ffffff', layer * 0.16),
+          [x + Math.sin(angle) * out, y + Math.cos(tilt) * size * 0.5, z + Math.cos(angle) * out],
+          [tilt, angle, 0, 'YXZ'],
+          [0.55, 1, 0.2],
+        ];
+      }),
+    ),
+    [bead(size * 0.24), heart, [x, y + size * 0.3, z]],
+  ];
+
+  const pillarRows = [
+    [0, -0.03, 0.2], [0, 0.35, 0.225], [0, 0.75, 0.24], [0, 1.1, 0.235],
+    [0, 1.3, 0.205], [0, 1.42, 0.14], [0, 1.47, 0.02],
+  ];
+  const armRows = (side, low, high) => [
+    [side * 0.12, low, 0.09], [side * 0.28, low - 0.01, 0.1], [side * 0.4, low + 0.05, 0.105],
+    [side * 0.47, low + 0.18, 0.105], [side * 0.48, high - 0.14, 0.105],
+    [side * 0.48, high - 0.04, 0.08], [side * 0.48, high, 0.01],
+  ];
+  // 둥근 공을 위아래로 조금 누르고 바닥에 묵직하게 앉힌다
+  const barrelRows = Array.from({ length: 11 }, (_, j) => {
+    const angle = -1.12 + (j / 10) * (Math.PI / 2 + 1.12);
+    return [0, 0.35 + Math.sin(angle) * 0.4, Math.max(Math.cos(angle) * 0.46, 0.01)];
+  });
+
+  // 백년초의 납작한 잎 [가로, 높이, 폭, 길이, 기울기, 앞뒤]
+  const pads = [
+    [0.1, 0.26, 0.27, 0.34, -0.2, 0],
+    [-0.25, 0.24, 0.18, 0.27, 0.45, 0.05],
+    [0.02, 0.7, 0.2, 0.27, 0.15, 0.03],
+    [0.36, 0.62, 0.14, 0.2, -0.5, -0.03],
+    [-0.19, 0.99, 0.14, 0.2, 0.6, 0.06],
+    [0.19, 1.07, 0.16, 0.23, -0.4, -0.02],
+  ];
+  // 잎 위의 한 점. across와 along은 잎 한가운데에서 잰 폭과 길이의 비율이다.
+  const onPad = ([x, y, width, length, lean, z], across, along) => [
+    x - Math.sin(lean) * length * along + Math.cos(lean) * width * across,
+    y + Math.cos(lean) * length * along + Math.sin(lean) * width * across,
+    z,
+  ];
+  const padDots = [[-0.35, 0.3], [0.3, 0.45], [0, -0.1], [-0.25, -0.5], [0.35, -0.3]];
+  // [몇 번째 잎, across, along]
+  const padFruits = [
+    [1, -0.25, 1.1], [3, -0.35, 1.05], [3, 0.6, 0.85], [4, -0.4, 1.05], [4, 0.6, 0.88],
+    [5, -0.4, 1.05], [5, 0.5, 0.95],
+  ];
+
+  // ── 풀과 고사리 ──
+  // 잎을 양면으로 그린다. 빛은 위에서 받는 것처럼 부드럽게 둔다.
+  function blades(list) {
+    const positions = [];
+    const normals = [];
+    const colors = [];
+    const triangle = (a, b, c) => {
+      for (const corner of [a, b, c, a, c, b]) {
+        positions.push(...corner.at);
+        normals.push(corner.at[0] * 0.8, 1, corner.at[2] * 0.8);
+        colors.push(...corner.color.toArray());
+      }
+    };
+    for (const draw of list) draw(triangle);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.normalizeNormals();
+    return smooth(geometry);
+  }
+  const grassBlade = (angle, length, lean, dark, light) => (triangle) => {
+    const at = (t, side) => {
+      const out = 0.04 + lean * t * t;
+      const width = 0.028 * (1 - t) * side;
+      return {
+        at: [
+          Math.sin(angle) * out + Math.cos(angle) * width,
+          length * (t - 0.18 * t * t),
+          Math.cos(angle) * out - Math.sin(angle) * width,
+        ],
+        color: mix(dark, light, t),
+      };
+    };
+    triangle(at(0, -1), at(0, 1), at(0.55, 1));
+    triangle(at(0, -1), at(0.55, 1), at(0.55, -1));
+    triangle(at(0.55, -1), at(0.55, 1), at(1, 0));
+  };
+  // 활처럼 휜 줄기 양쪽으로 작은 잎이 마주난다
+  const fernFrond = (angle, length, rise, dark, light) => (triangle) => {
+    const at = (t, side) => {
+      const out = 0.03 + length * t;
+      return {
+        at: [
+          Math.sin(angle) * out + Math.cos(angle) * side,
+          0.02 + rise * Math.sin(t * 2.3) - Math.abs(side) * 0.25,
+          Math.cos(angle) * out - Math.sin(angle) * side,
+        ],
+        color: mix(dark, light, t * 0.8 + Math.abs(side) * 2),
+      };
+    };
+    const leaflets = 6;
+    for (let k = 0; k < leaflets; k++) {
+      const t = 0.08 + (k / leaflets) * 0.8;
+      const width = 0.15 * Math.sin((0.25 + (k / leaflets) * 0.75) * Math.PI) + 0.02;
+      for (const side of [-1, 1]) triangle(at(t, 0), at(t + 0.17, 0), at(t + 0.13, side * width));
+    }
+    triangle(at(0.84, -0.02), at(0.84, 0.02), at(1, 0));
+  };
+
+  // 울퉁불퉁한 둥근 바위. 위쪽에는 이끼가 앉는다.
+  function mossyRock() {
+    const geometry = new THREE.IcosahedronGeometry(0.46, 4);
+    const { position, normal } = geometry.attributes;
+    const outward = new Vector3();
+    for (let i = 0; i < position.count; i++) {
+      const [x, y, z] = [position.getX(i), position.getY(i), position.getZ(i)];
+      const bump =
+        1 + 0.07 * Math.sin(x * 7 + z * 3) + 0.06 * Math.sin(z * 8 - y * 5) + 0.04 * Math.sin(y * 9 + x * 4);
+      position.setXYZ(i, x * bump, y * bump * 0.8, z * bump * 0.94);
+      // 둥근 공의 방향을 조금 흔들어 완만한 굴곡의 명암을 준다
+      outward.set(x - 0.06 * Math.cos(x * 7 + z * 3), y * 1.25, z - 0.06 * Math.cos(z * 8 - y * 5)).normalize();
+      normal.setXYZ(i, outward.x, outward.y, outward.z);
+    }
+    painted(geometry, (x, y, z, up) => {
+      const ragged = up + 0.16 * Math.sin(x * 17) * Math.cos(z * 15);
+      return ragged > 0.42
+        ? mix('#7c9140', '#b3c468', (ragged - 0.42) * 1.7)
+        : mix('#6d6a64', '#a39d92', ragged + 0.45);
+    });
+    return smooth(geometry);
+  }
+
+  const daisy = (petal, x, z, height) => [
+    [stem(0.022, height), '#7fa066', [x, height / 2, z]],
+    ...Array.from({ length: 7 }, (_, i) => {
+      const angle = (i / 7) * Math.PI * 2;
+      const at = [x + Math.sin(angle) * 0.13, height, z + Math.cos(angle) * 0.13];
+      return [bead(0.1), petal, at, [0.25, angle, 0, 'YXZ'], [0.62, 0.22, 1]];
     }),
-    [stone(0.09), '#f2c14e', [x, height + 0.04, z]],
+    [bead(0.075), '#f2c14e', [x, height + 0.03, z], [0, 0, 0], [1, 0.7, 1]],
   ];
   const tulip = (petal, x, z, height) => [
-    [tube(0.03, 0.03, height, 4), '#7fa066', [x, height / 2, z]],
-    [tube(0.15, 0.07, 0.24, 5), petal, [x, height + 0.1, z]],
+    [stem(0.022, height), '#7fa066', [x, height / 2, z]],
+    ...[0, 1, 2].map((i) => {
+      const angle = (i / 3) * Math.PI * 2;
+      const at = [x + Math.sin(angle) * 0.055, height + 0.09, z + Math.cos(angle) * 0.055];
+      return [bead(0.13), petal, at, [0.12, angle, 0, 'YXZ'], [0.85, 1.15, 0.5]];
+    }),
+  ];
+  const pebble = (radius, x, z, color) => [
+    new THREE.IcosahedronGeometry(radius, 0), color,
+    [x, radius * 0.35, z], [x * 9, z * 7, 0], [1.2, 0.75, 1],
   ];
 
+  const DARK = '#5a4a40'; // 동물의 눈과 코
+  // 도형 하나 = [도형, 색, 위치, 회전, 크기]. 이미 색이 칠해진 도형에는 색 자리에 null을 적는다.
   const shapes = {
-    // 사막
-    cactus: [
-      [tube(0.17, 0.2, 1.3), '#8fb083', [0, 0.65, 0]],
-      [box(0.34, 0.15, 0.15), '#8fb083', [0.28, 0.6, 0]],
-      [box(0.15, 0.42, 0.15), '#8fb083', [0.4, 0.82, 0]],
-      [box(0.3, 0.14, 0.14), '#8fb083', [-0.26, 0.42, 0]],
-      [box(0.14, 0.34, 0.14), '#8fb083', [-0.36, 0.6, 0]],
+    // 사막: 선인장 3종 (기둥형, 원구형, 부채형)
+    saguaro: [
+      [ribbed(pillarRows, 10)],
+      [ribbed(armRows(1, 0.62, 1.2), 7)],
+      [ribbed(armRows(-1, 0.46, 1.02), 7)],
+      ...spines(pillarRows.slice(1, 5), 10, 2),
+      ...spines([[0.48, 0.95, 0.105], [-0.48, 0.8, 0.105]], 7, 2),
+      ...blossom('#ee7fa3', '#f7c9d6', [0, 1.45, 0], 0.17, 7, 0.75),
+    ],
+    barrel: [
+      [ribbed(barrelRows, 14, 0.13)],
+      ...spines(barrelRows.slice(2, 9), 14, 2),
+      ...blossom('#f6c945', '#d9932f', [-0.1, 0.71, 0.05], 0.16, 8, 1),
+      ...blossom('#f6c945', '#d9932f', [0.13, 0.7, -0.04], 0.14, 8, 1),
+    ],
+    prickly: [
+      ...pads.map(([x, y, width, length, lean, z], i) => [
+        painted(knob(1), (px, py) => mix('#57833f', '#8fb45c', 0.45 + py * 0.35 + (i % 2) * 0.12)),
+        null, [x, y, z], [0, 0, lean], [width, length, 0.085],
+      ]),
+      ...pads.flatMap((pad, i) =>
+        padDots.flatMap(([across, along]) =>
+          [-1, 1].map((face) => {
+            const [x, y, z] = onPad(pad, across, along);
+            return [thorn(0.02), '#f1dfa4', [x, y, z + face * 0.075], [i, face, along]];
+          }),
+        ),
+      ),
+      ...padFruits.map(([pad, across, along], i) => [
+        bead(0.062 + (i % 2) * 0.012), '#d9483f', onPad(pads[pad], across, along), [0, 0, 0], [1, 1.25, 1],
+      ]),
     ],
     rock: [
       [stone(0.34), '#d3a67c', [0, 0.2, 0], [0.3, 0.4, 0], [1.2, 0.8, 1]],
       [stone(0.18), '#c4946a', [0.4, 0.1, 0.18], [0, 0.9, 0.2]],
     ],
-    dune: [[cone(0.55, 0.7, 4), '#efcf98', [0, 0.35, 0], [0, 0.5, 0], [1, 1, 0.75]]],
-    // 눈밭
-    snowTree: [
-      [tube(0.09, 0.11, 0.3), '#b39c86', [0, 0.15, 0]],
-      [cone(0.5, 0.75, 6), '#e4eef5', [0, 0.65, 0]],
-      [cone(0.36, 0.65, 6), '#f4f9fc', [0, 1.15, 0]],
+    dune: [
+      [edged(new THREE.ConeGeometry(0.55, 0.7, 4)), '#efcf98', [0, 0.35, 0], [0, 0.5, 0], [1, 1, 0.75]],
     ],
+    pebbles: [
+      pebble(0.1, 0, 0, '#c9a27a'), pebble(0.065, 0.2, 0.1, '#b98f68'), pebble(0.05, -0.16, 0.13, '#d2b08a'),
+    ],
+    // 눈밭
+    snowPine: conifer({
+      radius: 0.6, trunkHeight: 0.32, trunkRadius: 0.12, top: 1.75, tiers: 4, petals: 10,
+      leaves: ['#b5cbd3', '#ffffff'], snowy: true,
+    }),
     snowman: [
       [snowball(0.32), '#fbfdff', [0, 0.28, 0]],
       [snowball(0.22), '#fbfdff', [0, 0.74, 0]],
-      [cone(0.05, 0.2, 4), '#e08a53', [0, 0.75, 0.28], [Math.PI / 2, 0, 0]],
-      [tube(0.14, 0.14, 0.18), '#7c8ba3', [0, 1, 0]],
+      [roundCone(0.05, 0.2), '#e08a53', [0, 0.75, 0.28], [Math.PI / 2, 0, 0]],
+      [roundTube(0.14, 0.14, 0.18), '#7c8ba3', [0, 1, 0]],
     ],
     ice: [
-      [new THREE.OctahedronGeometry(0.3), '#c3dff0', [0, 0.38, 0], [0, 0.3, 0.1], [0.7, 1.5, 0.7]],
-      [new THREE.OctahedronGeometry(0.2), '#d6eaf6', [0.3, 0.2, 0.1], [0, 0.8, -0.3], [0.7, 1.4, 0.7]],
+      [crystal(0.3), '#c3dff0', [0, 0.38, 0], [0, 0.3, 0.1], [0.7, 1.5, 0.7]],
+      [crystal(0.2), '#d6eaf6', [0.3, 0.2, 0.1], [0, 0.8, -0.3], [0.7, 1.4, 0.7]],
+    ],
+    snowMound: [
+      [knob(0.3), '#fbfdff', [0, -0.03, 0], [0, 0, 0], [1.2, 0.4, 1]],
+      [knob(0.18), '#fbfdff', [0.27, -0.02, 0.12], [0, 0, 0], [1.2, 0.42, 1]],
     ],
     // 꽃밭
-    daisy: [...flower('#ffffff', -0.15, 0.05, 0.6), ...flower('#f7b7c8', 0.28, -0.12, 0.42)],
+    daisy: [...daisy('#ffffff', -0.15, 0.05, 0.5), ...daisy('#f7b7c8', 0.2, -0.12, 0.36)],
     tulip: [
-      ...tulip('#e98b93', 0, 0, 0.5),
-      ...tulip('#f3b46b', 0.3, 0.14, 0.36),
-      ...tulip('#b99ad1', -0.26, 0.16, 0.4),
+      ...tulip('#e98b93', 0, 0, 0.42),
+      ...tulip('#f3b46b', 0.24, 0.12, 0.3),
+      ...tulip('#b99ad1', -0.2, 0.14, 0.34),
     ],
     bush: [
-      [ball(0.32), '#b5cf95', [0, 0.22, 0], [0, 0, 0], [1.2, 0.9, 1]],
-      [stone(0.07), '#f29bb1', [0.16, 0.48, 0.12]],
-      [stone(0.07), '#ffffff', [-0.2, 0.44, 0.14]],
+      ...[[0, 0.24, 0, 0.32], [0.2, 0.19, 0.1, 0.23], [-0.2, 0.18, 0.08, 0.22], [0.02, 0.18, -0.2, 0.22]].map(
+        ([x, y, z, radius]) => [
+          painted(knob(radius), (px, py) => mix('#6f9350', '#b4d088', 0.5 + (py / radius) * 0.55)),
+          null, [x, y, z],
+        ],
+      ),
+      ...[[0.14, 0.5, 0.14], [-0.16, 0.44, 0.17], [0.28, 0.36, 0.2], [-0.05, 0.52, -0.1]].map((at, i) => [
+        bead(0.05), i % 2 === 0 ? '#f29bb1' : '#ffffff', at,
+      ]),
     ],
-    // 소나무 숲
-    pine: [
-      [tube(0.1, 0.13, 0.35), '#a98868', [0, 0.17, 0]],
-      [cone(0.55, 0.7, 7), '#7fa277', [0, 0.65, 0]],
-      [cone(0.43, 0.62, 7), '#8bad80', [0, 1.05, 0]],
-      [cone(0.3, 0.55, 7), '#98b98b', [0, 1.42, 0]],
+    // 사려니숲: 키 큰 삼나무 → 소나무와 이끼 바위 → 고사리와 풀
+    cedar: conifer({
+      radius: 0.66, trunkHeight: 1.35, trunkRadius: 0.15, top: 3.35, tiers: 4, petals: 9,
+      leaves: ['#4d7a3f', '#86ad57'],
+    }),
+    pine: conifer({
+      radius: 0.62, trunkHeight: 0.36, trunkRadius: 0.13, top: 1.8, tiers: 4, petals: 10,
+      leaves: ['#47753f', '#83ad58'],
+    }),
+    mossRock: [[mossyRock(), null, [0, 0.2, 0]]],
+    fern: [
+      [blades(Array.from({ length: 8 }, (_, i) =>
+        fernFrond(i * 0.785 + (i % 2) * 0.2, 0.3 + (i % 3) * 0.06, 0.16 + (i % 2) * 0.08, '#4c7a3a', '#9cc05d'),
+      ))],
+    ],
+    grass: [
+      [blades(Array.from({ length: 9 }, (_, i) =>
+        grassBlade(i * 2.4, 0.2 + (i % 4) * 0.05, 0.06 + (i % 3) * 0.05, '#6d8f3d', '#bcd271'),
+      ))],
     ],
     stump: [
-      [tube(0.24, 0.29, 0.28, 7), '#b8946f', [0, 0.14, 0]],
-      [tube(0.19, 0.19, 0.03, 7), '#e6cfa8', [0, 0.29, 0]],
+      [trunk(0.21, 0.3, 5, bark)],
+      [roundTube(0.17, 0.18, 0.02), '#e0c193', [0, 0.3, 0]],
     ],
     mushroom: [
-      [tube(0.07, 0.09, 0.26), '#f5ecd9', [0, 0.13, 0]],
-      [cone(0.23, 0.2, 7), '#d9785f', [0, 0.34, 0]],
-      [tube(0.05, 0.06, 0.16), '#f5ecd9', [0.25, 0.08, 0.12]],
-      [cone(0.15, 0.14, 7), '#e39a7c', [0.25, 0.22, 0.12]],
+      [roundTube(0.05, 0.07, 0.22), '#f5ecd9', [0, 0.11, 0]],
+      [knob(0.17), '#d9785f', [0, 0.22, 0], [0, 0, 0], [1, 0.62, 1]],
+      [roundTube(0.035, 0.05, 0.13), '#f5ecd9', [0.2, 0.065, 0.1]],
+      [knob(0.11), '#e39a7c', [0.2, 0.14, 0.1], [0, 0, 0], [1, 0.62, 1]],
+      ...[[0.07, 0.31, 0.08], [-0.09, 0.29, 0.07], [0, 0.32, -0.06]].map((at) => [bead(0.025), '#fff6e6', at]),
     ],
-    // 동물 (모두 +z 쪽을 보고 선다)
+    // 동물 (모두 +z 쪽을 본다)
+    // 아기곰: 다리를 앞으로 뻗고 앉은 자세
     bear: [
-      [ball(0.46), '#a97e5c', [0, 0.45, 0]],
-      [ball(0.14), '#a97e5c', [-0.29, 0.86, 0.04]],
-      [ball(0.14), '#a97e5c', [0.29, 0.86, 0.04]],
-      [stone(0.17), '#e3c7a3', [0, 0.46, 0.4], [0, 0, 0], [1.1, 0.8, 0.7]],
-      ...face(0.15, 0.62, 0.39, 0.52, 0.53),
+      [orb(0.36), '#a97e5c', [0, 0.37, 0], [0, 0, 0], [1, 1.06, 0.92]],
+      [orb(0.25), '#e3c7a3', [0, 0.36, 0.18], [0, 0, 0], [1, 1.1, 0.8]],
+      [orb(0.3), '#a97e5c', [0, 0.92, 0.04], [0, 0, 0], [1.08, 0.95, 1]],
+      [orb(0.13), '#e3c7a3', [0, 0.85, 0.3], [0, 0, 0], [1.15, 0.85, 0.8]],
+      [orb(0.045), DARK, [0, 0.9, 0.4]],
+      [orb(0.09), '#a97e5c', [0, 0.18, -0.35]],
+      ...pair((side) => [
+        [orb(0.035), DARK, [side * 0.12, 0.98, 0.31]],
+        [orb(0.11), '#a97e5c', [side * 0.23, 1.16, 0], [0, 0, 0], [1, 1, 0.6]],
+        [orb(0.065), '#e3c7a3', [side * 0.23, 1.16, 0.055], [0, 0, 0], [1, 1, 0.5]],
+        [pill(0.095, 0.2), '#a97e5c', [side * 0.36, 0.52, 0.08], [-0.5, 0, side * 0.45]],
+        [pill(0.115, 0.16), '#a97e5c', [side * 0.2, 0.12, 0.34], [Math.PI / 2, 0, side * -0.25]],
+        [orb(0.13), '#a97e5c', [side * 0.24, 0.14, 0.5], [0, 0, 0], [1, 1.1, 0.65]],
+        [orb(0.07), '#e3c7a3', [side * 0.24, 0.14, 0.57], [0, 0, 0], [1, 1, 0.4]],
+      ]),
     ],
+    // 토끼: 뒷다리를 접고 앉은 자세
     rabbit: [
-      [ball(0.32), '#f6f0e6', [0, 0.31, 0]],
-      [box(0.11, 0.46, 0.07), '#f6f0e6', [-0.12, 0.8, 0], [0, 0, 0.12]],
-      [box(0.11, 0.46, 0.07), '#f6f0e6', [0.12, 0.8, 0], [0, 0, -0.12]],
-      [stone(0.1), '#ffffff', [0, 0.2, -0.32]],
-      ...face(0.11, 0.42, 0.28, 0.34, 0.32),
+      [orb(0.27), '#f6f0e6', [0, 0.28, -0.04], [0, 0, 0], [1, 1.05, 1.1]],
+      [orb(0.18), '#ffffff', [0, 0.26, 0.14], [0, 0, 0], [1, 1.1, 0.85]],
+      [orb(0.21), '#f6f0e6', [0, 0.62, 0.08], [0, 0, 0], [1.05, 0.95, 1]],
+      [orb(0.075), '#ffffff', [0, 0.57, 0.26], [0, 0, 0], [1.3, 0.85, 0.7]],
+      [orb(0.025), '#d98b8b', [0, 0.6, 0.31]],
+      [orb(0.09), '#ffffff', [0, 0.2, -0.36]],
+      ...pair((side) => [
+        [orb(0.03), DARK, [side * 0.11, 0.65, 0.255]],
+        [pill(0.055, 0.26), '#f6f0e6', [side * 0.09, 0.95, 0.03], [0, 0, side * -0.14], [1, 1, 0.6]],
+        [pill(0.032, 0.22), '#f3c3c3', [side * 0.09, 0.95, 0.055], [0, 0, side * -0.14], [1, 1, 0.5]],
+        [pill(0.05, 0.12), '#f6f0e6', [side * 0.1, 0.105, 0.22]],
+        [orb(0.15), '#f6f0e6', [side * 0.19, 0.16, -0.08], [0, 0, 0], [0.7, 1, 1.1]],
+        [orb(0.1), '#f6f0e6', [side * 0.19, 0.06, 0.12], [0, 0, 0], [0.75, 0.6, 1.5]],
+      ]),
     ],
+    // 사막여우: 네 다리로 선 자세
     fox: [
-      [ball(0.34), '#e5ab6b', [0, 0.33, 0], [0, 0, 0], [0.95, 0.95, 1.1]],
-      [cone(0.18, 0.5, 3), '#e5ab6b', [-0.18, 0.8, 0.02], [0, 0, 0.14], [1, 1, 0.5]],
-      [cone(0.18, 0.5, 3), '#e5ab6b', [0.18, 0.8, 0.02], [0, 0, -0.14], [1, 1, 0.5]],
-      [cone(0.12, 0.24, 5), '#fbecd2', [0, 0.3, 0.44], [Math.PI / 2, 0, 0]],
-      [tube(0.15, 0.06, 0.62, 5), '#e5ab6b', [0, 0.38, -0.58], [-0.95, 0, 0]],
-      [cone(0.15, 0.26, 5), '#fbecd2', [0, 0.635, -0.94], [-0.95, 0, 0]],
-      ...face(0.13, 0.44, 0.32, 0.3, 0.57),
+      [pill(0.19, 0.34), '#e5ab6b', [0, 0.42, -0.08], [Math.PI / 2, 0, 0]],
+      [orb(0.17), '#fbecd2', [0, 0.41, 0.18], [0, 0, 0], [0.9, 1, 0.9]],
+      [orb(0.24), '#e5ab6b', [0, 0.74, 0.3], [0, 0, 0], [1.1, 0.92, 1]],
+      [orb(0.11), '#fbecd2', [0, 0.67, 0.5], [0, 0, 0], [0.9, 0.75, 1.4]],
+      [orb(0.035), DARK, [0, 0.7, 0.64]],
+      // 꼬리는 몸통 뒤 끝에서 위로 부풀어 오른다
+      [orb(0.16), '#e5ab6b', [0, 0.68, -0.55], [1, 0, 0], [1, 1, 2]],
+      [orb(0.12), '#fbecd2', [0, 0.87, -0.67], [1, 0, 0], [1, 1, 1.35]],
+      ...pair((side) => [
+        [orb(0.033), DARK, [side * 0.12, 0.78, 0.505]],
+        [orb(0.12), '#fbecd2', [side * 0.11, 0.66, 0.41], [0, 0, 0], [1, 0.75, 0.8]],
+        [roundCone(0.14, 0.38), '#e5ab6b', [side * 0.16, 1.05, 0.26], [0, 0, side * -0.22], [1, 1, 0.5]],
+        [roundCone(0.085, 0.26), '#fbecd2', [side * 0.16, 1.02, 0.3], [0, 0, side * -0.22], [1, 1, 0.45]],
+        ...[0.1, -0.32].flatMap((z) => [
+          [pill(0.06, 0.16), '#e5ab6b', [side * 0.11, 0.25, z]],
+          [pill(0.07, 0.05), '#7a5743', [side * 0.11, 0.09, z + 0.01]],
+        ]),
+      ]),
     ],
   };
 
-  // 눈 두 개와 코: 어느 쪽을 보고 있는지 알 수 있게 한다
-  function face(eyeX, eyeY, eyeZ, noseY, noseZ) {
-    const dark = '#5a4a40';
-    return [
-      [box(0.06, 0.07, 0.04), dark, [-eyeX, eyeY, eyeZ]],
-      [box(0.06, 0.07, 0.04), dark, [eyeX, eyeY, eyeZ]],
-      [box(0.07, 0.05, 0.04), dark, [0, noseY, noseZ]],
-    ];
-  }
-
-  // 도형들을 면 하나, 선 하나로 합친다. 그래서 소품이 몇 개든 한 칸에 두 번만 그린다.
-  function merge(placedShapes) {
+  // ── 도형들을 면 하나(와 선 하나)로 합친다 ──
+  function merge(parts) {
     const positions = [];
     const normals = [];
     const colors = [];
+    const uvs = [];
     const linePositions = [];
     const lineColors = [];
-    const uvs = [];
-    for (const { name, matrix } of placedShapes) {
-      for (const [geometry, color, position, rotation = [0, 0, 0], scale = [1, 1, 1]] of shapes[name]) {
-        const placed = new THREE.Matrix4().compose(
-          new THREE.Vector3(...position),
+    for (const [geometry, color, position = [0, 0, 0], rotation = [0, 0, 0], scale = [1, 1, 1]] of parts) {
+      const part = (geometry.index ? geometry.toNonIndexed() : geometry.clone()).applyMatrix4(
+        new THREE.Matrix4().compose(
+          new Vector3(...position),
           new THREE.Quaternion().setFromEuler(new THREE.Euler(...rotation)),
-          new THREE.Vector3(...scale),
-        );
-        const part = (geometry.index ? geometry.toNonIndexed() : geometry.clone())
-          .applyMatrix4(placed)
-          .applyMatrix4(matrix);
-        const { smooth } = geometry.userData;
-        if (!smooth) part.computeVertexNormals();
-        addGrainUvs(part, uvs);
-        const faceColor = new THREE.Color(color);
-        const lineColor = faceColor.clone().multiplyScalar(EDGE_TONE);
-        for (const value of part.attributes.position.array) positions.push(value);
-        for (const value of part.attributes.normal.array) normals.push(value);
-        for (let i = 0; i < part.attributes.position.count; i++) colors.push(...faceColor.toArray());
-        if (smooth) continue;
-        const edges = new THREE.EdgesGeometry(part).attributes.position;
-        for (const value of edges.array) linePositions.push(value);
-        for (let i = 0; i < edges.count; i++) lineColors.push(...lineColor.toArray());
+          new Vector3(...scale),
+        ),
+      );
+      if (!geometry.userData.smooth) part.computeVertexNormals();
+      addGrainUvs(part, uvs);
+      for (const value of part.attributes.position.array) positions.push(value);
+      for (const value of part.attributes.normal.array) normals.push(value);
+      if (part.attributes.color) {
+        for (const value of part.attributes.color.array) colors.push(value);
+      } else {
+        const flat = new Color(color).toArray();
+        for (let i = 0; i < part.attributes.position.count; i++) colors.push(...flat);
       }
+      if (!geometry.userData.edged) continue;
+      const edges = new THREE.EdgesGeometry(part).attributes.position;
+      const lineColor = new Color(color).multiplyScalar(EDGE_TONE).toArray();
+      for (const value of edges.array) linePositions.push(value);
+      for (let i = 0; i < edges.count; i++) lineColors.push(...lineColor);
     }
-    const surface = new THREE.BufferGeometry();
-    surface.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    surface.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-    surface.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    surface.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    const lines = new THREE.BufferGeometry();
-    lines.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
-    lines.setAttribute('color', new THREE.Float32BufferAttribute(lineColors, 3));
-    return { surface, lines };
+    // 값이 모두 같은 꼭짓점은 하나만 남겨 함께 쓴다. 모양은 그대로이고 계산할 꼭짓점만 줄어든다.
+    const build = (attributes) => {
+      const known = new Map();
+      const indices = [];
+      const kept = attributes.map(() => []);
+      const count = attributes[0][1].length / attributes[0][2];
+      for (let i = 0; i < count; i++) {
+        let key = '';
+        for (const [, values, size] of attributes) {
+          for (let k = i * size; k < (i + 1) * size; k++) key += `${Math.round(values[k] * 1e4)},`;
+        }
+        let index = known.get(key);
+        if (index === undefined) {
+          index = known.size;
+          known.set(key, index);
+          for (const [a, [, values, size]] of attributes.entries()) {
+            for (let k = i * size; k < (i + 1) * size; k++) kept[a].push(values[k]);
+          }
+        }
+        indices.push(index);
+      }
+      const geometry = new THREE.BufferGeometry();
+      attributes.forEach(([name, , size], a) => {
+        geometry.setAttribute(name, new THREE.Float32BufferAttribute(kept[a], size));
+      });
+      geometry.setIndex(indices);
+      return geometry;
+    };
+    return {
+      surface: build([
+        ['position', positions, 3], ['normal', normals, 3], ['color', colors, 3], ['uv', uvs, 2],
+      ]),
+      lines: linePositions.length > 0
+        ? build([['position', linePositions, 3], ['color', lineColors, 3]])
+        : null,
+    };
   }
 
   // 면마다 가장 정면으로 보이는 방향에서 결을 입혀, 결이 늘어나지 않게 한다
@@ -819,38 +1547,132 @@ function createModels(THREE) {
     }
   }
 
-  // 테마마다 소품 2~3개짜리 배치를 여러 벌 만든다.
-  // 칸을 넷으로 나눈 자리 중 하나는 항상 비워 두어 동물이 설 수 있게 한다.
-  const decors = THEMES.map((theme, themeIndex) =>
-    Array.from({ length: DECOR_VARIANTS }, (_, variant) => {
-      const random = (salt) => cellRandom(themeIndex, variant, salt + 10);
-      const spots = [[-1, -1], [1, 1], [1, -1]].slice(0, variant % 2 === 0 ? 2 : 3);
-      const placedShapes = spots.map(([x, z], i) => {
-        const size = 0.85 + random(i * 5) * 0.3;
-        return {
-          name: theme.props[Math.floor(random(i * 5 + 1) * theme.props.length)],
-          matrix: new THREE.Matrix4().compose(
-            new THREE.Vector3(
-              x + (random(i * 5 + 2) - 0.5) * 0.5,
-              0,
-              z + (random(i * 5 + 3) - 0.5) * 0.5,
-            ),
-            new THREE.Quaternion().setFromEuler(
-              new THREE.Euler(0, (random(i * 5 + 4) - 0.5) * 1.2, 0),
-            ),
-            new THREE.Vector3(size, size, size),
-          ),
-        };
-      });
-      return { ...merge(placedShapes), freeX: -1, freeZ: 1 };
-    }),
-  );
+  // ── 재질 3개를 모든 모형이 나눠 쓴다 ──
+  const paperLook = {
+    vertexColors: true,
+    map: grain,
+    // 면을 살짝 뒤로 밀어, 겹쳐 있는 모서리 선이 깜빡이지 않게 한다
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  };
+  const paper = new THREE.MeshLambertMaterial(paperLook);
+  const line = new THREE.LineBasicMaterial({ vertexColors: true });
+  // 키 큰 나무용: 캐릭터를 가리거나 카메라에 바짝 붙은 부분은 성기게 비워 뒤가 보이게 한다
+  const seeThrough = new THREE.MeshLambertMaterial(paperLook);
+  seeThrough.onBeforeCompile = (shader) => {
+    shader.uniforms.playerView = atmosphere.playerView;
+    shader.fragmentShader = `
+      uniform vec3 playerView;
+      ${shader.fragmentShader}`.replace(
+      '#include <map_fragment>',
+      `
+      vec3 seen = -vViewPosition;
+      float depth = -seen.z;
+      float playerDepth = -playerView.z;
+      float apart = distance(seen.xy / depth, playerView.xy / playerDepth) * playerDepth;
+      float solid = smoothstep(3.5, 6.0, depth);
+      if (depth < playerDepth - 0.5) solid = min(solid, smoothstep(0.55, 1.25, apart) * 0.88 + 0.12);
+      float speckle = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      if (solid < speckle) discard;
+      #include <map_fragment>`,
+    );
+  };
 
-  const animals = {};
-  for (const name of new Set(THEMES.flatMap((theme) => theme.animals))) {
-    animals[name] = merge([{ name, matrix: new THREE.Matrix4() }]);
+  const tall = new Set(['cedar', 'pine', 'snowPine']);
+  const tiny = new Set(['grass', 'pebbles']); // 그림자가 거의 보이지 않는 것
+  const crowded = new Set(['grass', 'fern', 'daisy', 'tulip', 'pebbles', 'cedar', 'pine']);
+  const models = {};
+  for (const [name, parts] of Object.entries(shapes)) {
+    const { surface, lines } = merge(parts);
+    const capacity = crowded.has(name) ? 320 : 120; // 한 화면에 그릴 수 있는 최대 개수
+    const instanced = (geometry, material) => {
+      const mesh = new THREE.InstancedMesh(geometry, material, capacity);
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
+      mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      mesh.frustumCulled = false; // 보이는 것만 골라 담으므로(draw 참고) 여기서는 따로 거르지 않는다
+      return mesh;
+    };
+    const body = instanced(surface, paper);
+    body.castShadow = !tiny.has(name);
+    body.receiveShadow = true;
+    const meshes = [body];
+    // 성기게 비우는 재질은 무거우므로, 캐릭터보다 앞에 있는 나무만 따로 모아 이 재질로 그린다
+    let front = null;
+    if (tall.has(name)) {
+      front = instanced(surface, seeThrough);
+      front.castShadow = true;
+      front.receiveShadow = true;
+    }
+    if (lines) {
+      // Three.js에는 선을 한꺼번에 그리는 객체가 없어, 면 대신 선으로 그리도록 종류만 바꿔 준다
+      const outline = instanced(lines, line);
+      outline.isMesh = false;
+      outline.isLine = true;
+      outline.isLineSegments = true;
+      meshes.push(outline);
+    }
+    models[name] = { meshes, front, all: front ? [...meshes, front] : meshes };
   }
-  return { decors, animals };
+  return models;
+}
+
+// 숲에 비껴드는 빛줄기. 캐릭터 둘레의 정해진 자리에 서 있다가, 멀어지면 반대편으로 옮겨 간다.
+function createSunbeams(THREE, atmosphere) {
+  const height = 8;
+  const count = 9;
+  const area = 20; // 빛줄기를 두는 네모난 범위의 한 변
+  // 가운데가 밝고 가장자리와 아래로 갈수록 사라지는 띠. 해가 있는 왼쪽 위로 기울어 있다.
+  const positions = [];
+  const colors = [];
+  for (const [y, glow] of [[0, 0], [0.45, 0.6], [1, 1]]) {
+    for (const x of [-0.6, 0, 0.6]) {
+      positions.push(x - y * height * 0.92, y * height, y * height * 0.38);
+      const value = x === 0 ? glow : 0;
+      colors.push(value, value, value);
+    }
+  }
+  const strip = new THREE.BufferGeometry();
+  strip.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  strip.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  strip.setIndex([0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4, 3, 4, 6, 4, 7, 6, 4, 5, 7, 5, 8, 7]);
+  const beams = new THREE.InstancedMesh(
+    strip,
+    new THREE.MeshBasicMaterial({
+      color: '#ffe9ad',
+      vertexColors: true,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: false,
+    }),
+    count,
+  );
+  beams.frustumCulled = false;
+  const matrix = new THREE.Matrix4();
+  const shade = new THREE.Color();
+  const wrap = (value) => value - area * Math.floor(value / area + 0.5);
+
+  function update(player) {
+    const power = atmosphere.sunbeam.value;
+    beams.visible = power > 0.01;
+    if (!beams.visible) return;
+    for (let i = 0; i < count; i++) {
+      const dx = wrap(cellRandom(i, 1, 60) * area - player.x);
+      const dz = wrap(cellRandom(i, 2, 60) * area - player.z);
+      // 자리를 옮기는 순간이 보이지 않게, 멀어질수록 옅게 한다
+      const near = 1 - Math.max(Math.abs(dx), Math.abs(dz)) / (area / 2);
+      const width = 0.5 + cellRandom(i, 3, 60) * 1.1;
+      matrix.makeScale(width, 1, 1).setPosition(player.x + dx, 0, player.z + dz - 4);
+      beams.setMatrixAt(i, matrix);
+      beams.setColorAt(i, shade.setScalar(Math.min(Math.max(near, 0) * 2, 1) * power * 0.2));
+    }
+    beams.instanceMatrix.needsUpdate = true;
+    beams.instanceColor.needsUpdate = true;
+  }
+  return { beams, update };
 }
 
 // 햇빛 그림자: 카메라에 보이는 바닥만큼만 좁게 비추고, 캐릭터를 따라 옮긴다.
@@ -876,7 +1698,7 @@ function createSunShadow(THREE, sun) {
   const farthest = OPEN_DISTANCE + PANEL_SIZE + 2.5; // 가장 멀리 펼쳐진 칸의 끝 (뒷걸음칠 여유 포함)
   const nearest = 6; // 화면 아래쪽 끝보다 조금 뒤
   const tallest = PANEL_SIZE; // 접혀 올라오는 칸에 실린 소품은 이 높이까지 뜬다
-  const margin = 2.5; // 화면 밖 소품이 화면 안으로 드리우는 그림자와 카메라가 늦게 따라오는 몫
+  const margin = 3.8; // 화면 밖 소품이 화면 안으로 드리우는 그림자와 카메라가 늦게 따라오는 몫
 
   function fit(camera) {
     const [, cameraHeight, cameraBack] = CAMERA_OFFSET;
@@ -923,9 +1745,9 @@ function createSunShadow(THREE, sun) {
 }
 
 // 하늘과 빛: 하루의 때와 지금 서 있는 칸의 테마에 맞춰 색을 부드럽게 바꾼다
-function createSky(THREE, { scene, light, sun, lineMaterials }) {
+function createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMaterial }) {
   const skies = Array.from({ length: THEMES.length * THEME_STEPS }, (_, step) =>
-    mixThemeColor(THREE, 'sky', step),
+    mixThemeSky(THREE, step),
   );
   const phases = DAY_PHASES.map((phase) => ({
     ...phase,
@@ -937,7 +1759,11 @@ function createSky(THREE, { scene, light, sun, lineMaterials }) {
 
   scene.background = skies[0].clone();
   // 서 있는 종이가 하늘을 가리므로, 먼 종이에 하늘색이 옅게 스미게 한다
-  scene.fog = new THREE.Fog(scene.background, 11, 30);
+  scene.fog = new THREE.FogExp2(scene.background, THEMES[0].haze);
+
+  // 숲에서는 햇빛은 따뜻하고 세게, 둘레의 빛은 낮춰 나무 사이로 빛이 드는 느낌을 낸다
+  const forestSun = new THREE.Color('#ffdf9c');
+  let forest = 0;
 
   const themeSky = skies[0].clone();
   const laterSky = new THREE.Color();
@@ -958,12 +1784,27 @@ function createSky(THREE, { scene, light, sun, lineMaterials }) {
     scene.background.copy(themeSky).lerp(now.sky, now.skyMix).lerp(laterSky, ratio);
     scene.fog.color.copy(scene.background);
 
+    const theme = Math.floor(themeStep / THEME_STEPS);
+    const mixed = (themeStep % THEME_STEPS) / THEME_STEPS;
+    const following = (theme + 1) % THEMES.length;
+    const gently = smoothing(1.2, delta);
+    const haze = THEMES[theme].haze + (THEMES[following].haze - THEMES[theme].haze) * mixed;
+    scene.fog.density += (haze - scene.fog.density) * gently;
+    const inForest = (theme === FOREST ? 1 - mixed : 0) + (following === FOREST ? mixed : 0);
+    forest += (inForest - forest) * gently;
+
     light.color.copy(now.light).lerp(later.light, ratio);
     light.intensity = now.lightPower + (later.lightPower - now.lightPower) * ratio;
     sun.color.copy(now.sun).lerp(later.sun, ratio);
     sun.intensity = now.sunPower + (later.sunPower - now.sunPower) * ratio;
+    const daylight = sun.intensity / 1.6;
+    sun.color.lerp(forestSun, forest * 0.5);
+    sun.intensity *= 1 + forest * 0.35;
+    light.intensity *= 1 - forest * 0.14;
+    atmosphere.sunbeam.value = forest * daylight * daylight;
+    if (!reducedMotion.matches) atmosphere.sway.value = Math.sin(time * Math.PI * 48) * 0.02;
     // 선은 빛을 받지 않으므로 밤에 혼자 밝아 보이지 않게 함께 어둡게 한다
-    for (const material of lineMaterials) material.color.copy(now.line).lerp(later.line, ratio);
+    lineMaterial.color.copy(now.line).lerp(later.line, ratio);
   }
 
   return { update };
