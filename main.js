@@ -1,11 +1,9 @@
-// 종이 산책 2단계: 다가가면 펼쳐지는 종이 지형 위를 WASD나 터치로 걷기
+// 종이 산책 3단계: 테마·동물·낮밤이 있는, 다가가면 펼쳐지는 종이 지형 걷기
 
 const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.min.js';
 
 // ── 조절하기 쉬운 값들 ─────────────────────────────
 const COLORS = {
-  background: '#e6dcc6',
-  paper: '#fbf4e2',
   fold: '#b3aea4',
   body: '#fffdf6',
   bodyLine: '#8a857c',
@@ -19,9 +17,63 @@ const OPEN_DISTANCE = 8; // 칸의 가장자리가 이 거리 안에 들어오�
 const UNFOLD_TIME = 0.5; // 세워진 칸이 펼쳐져 눕는 시간(초)
 const RISE_TIME = 0.3; // 새 칸이 바닥에서 접힌 채 올라오는 시간(초)
 const SHADES = [1, 0.988, 0.976, 0.964]; // 칸마다 섞어 쓰는 옅은 명암
+const THEME_CELLS = 20; // 이만큼 걸어가면 다음 테마로 바뀐다
+const BLEND_CELLS = 3; // 바뀌기 직전, 두 테마가 섞이는 칸 수
+const THEME_STEPS = BLEND_CELLS + 1; // 테마 하나가 갖는 색 단계 (본래 색 + 섞인 색)
+const DECOR_VARIANTS = 8; // 테마마다 미리 만들어 둘 소품 배치 수
+const DAY_SECONDS = 180; // 아침→낮→노을→밤 한 바퀴에 걸리는 시간(초)
 const WALK_SPEED = 4; // 1초에 움직이는 거리
 const MAX_DRAG = 64; // 이만큼(px) 끌면 최고 속도
 const CAMERA_OFFSET = [0, 5.5, 8]; // 캐릭터 기준 카메라 위치 (좌우, 높이, 뒤쪽)
+
+// 출발점에서 멀어질수록 이 순서로 바뀌고, 끝나면 처음으로 돌아간다.
+// props와 animals의 이름은 createModels()에 있는 모양 이름이다.
+const THEMES = [
+  {
+    name: '사막',
+    paper: '#f8e4ba',
+    dash: '#cb935a',
+    sky: '#f6cd97',
+    props: ['cactus', 'rock', 'dune'],
+    animals: ['fox'],
+    animalChance: 0.16,
+  },
+  {
+    name: '눈밭',
+    paper: '#f5f8fb',
+    dash: '#8fb0c9',
+    sky: '#b9d6ec',
+    props: ['snowTree', 'snowman', 'ice'],
+    animals: [],
+    animalChance: 0,
+  },
+  {
+    name: '꽃밭',
+    paper: '#eef2cf',
+    dash: '#d98ba6',
+    sky: '#f5c6d3',
+    props: ['daisy', 'tulip', 'bush'],
+    animals: [],
+    animalChance: 0,
+  },
+  {
+    name: '소나무 숲',
+    paper: '#d5e0bd',
+    dash: '#6f8f62',
+    sky: '#a9ccb8',
+    props: ['pine', 'pine', 'stump', 'mushroom'],
+    animals: ['bear', 'rabbit'],
+    animalChance: 0.24,
+  },
+];
+
+// 하루의 네 때. skyMix는 테마의 하늘색에 sky를 얼마나 섞을지를 뜻한다.
+const DAY_PHASES = [
+  { name: '아침', sky: '#ffe0c2', skyMix: 0.5, light: '#fff3e4', lightPower: 2.1, sun: '#ffe3c0', sunPower: 1.05, line: '#ffffff' },
+  { name: '낮', sky: '#ffffff', skyMix: 0, light: '#ffffff', lightPower: 2.2, sun: '#ffffff', sunPower: 1.1, line: '#ffffff' },
+  { name: '노을', sky: '#f0926c', skyMix: 0.65, light: '#ffdcc6', lightPower: 1.9, sun: '#ffab76', sunPower: 1.1, line: '#f3dccf' },
+  { name: '밤', sky: '#3f4d78', skyMix: 0.8, light: '#ccd6f6', lightPower: 1.8, sun: '#a3b4ea', sunPower: 0.45, line: '#a3abc8' },
+];
 
 // 키보드의 물리적 위치(code)를 쓰므로 한글 입력 상태에서도 동작한다
 const KEY_DIRECTIONS = {
@@ -37,11 +89,11 @@ async function start() {
   const canvas = document.querySelector('#scene');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(COLORS.background);
   const camera = new THREE.PerspectiveCamera(45, 1, 1, 100);
 
   // 종이 면의 방향 차이만 은은하게 드러나는 빛 (실시간 그림자는 쓰지 않는다)
-  scene.add(new THREE.HemisphereLight('#ffffff', '#e8dcc4', 2.2));
+  const light = new THREE.HemisphereLight('#ffffff', '#e8dcc4', 2.2);
+  scene.add(light);
   const sun = new THREE.DirectionalLight('#ffffff', 1.1);
   sun.position.set(-4, 8, 5);
   scene.add(sun);
@@ -49,6 +101,7 @@ async function start() {
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const ground = createGround(THREE, reducedMotion);
   scene.add(ground.group);
+  const sky = createSky(THREE, { scene, light, sun, lineMaterials: ground.lineMaterials });
   const { player, body } = createPlayer(THREE);
   scene.add(player);
 
@@ -134,6 +187,7 @@ async function start() {
     player.position.addScaledVector(velocity, delta);
 
     ground.update(player.position.x, player.position.z, delta);
+    sky.update(ground.themeStepAt(player.position.x, player.position.z), delta);
 
     if (walking) {
       const turn = Math.atan2(direction.x, direction.z) - player.rotation.y;
@@ -169,31 +223,69 @@ function smoothing(rate, delta) {
 // 목표만 바꾸면 값이 그쪽으로 움직이므로, 도중에 되돌아 걸어도 튀지 않고 이어진다.
 function createGround(THREE, reducedMotion) {
   const group = new THREE.Group();
-  const geometries = [createPanelGeometry(THREE, -1), createPanelGeometry(THREE, 1)];
-  const papers = SHADES.map(
-    (shade) =>
-      new THREE.MeshLambertMaterial({
-        color: new THREE.Color(COLORS.paper).multiplyScalar(shade),
-        side: THREE.DoubleSide,
-        // 면을 살짝 뒤로 밀어, 겹쳐 있는 접힌 선이 깜빡이지 않게 한다
-        polygonOffset: true,
-        polygonOffsetFactor: 1,
-        polygonOffsetUnits: 1,
-      }),
-  );
-  const foldLine = new THREE.LineBasicMaterial({ color: COLORS.fold });
+  // 면을 살짝 뒤로 밀어, 겹쳐 있는 접힌 선이 깜빡이지 않게 한다
+  const behindLines = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+
+  // 테마가 섞이는 단계마다 종이색과 점선색을 미리 만들어 둔다
+  const surface = createPanelSurface(THREE);
+  const looks = [];
+  for (let step = 0; step < THEMES.length * THEME_STEPS; step++) {
+    const paper = mixThemeColor(THREE, 'paper', step);
+    const dash = mixThemeColor(THREE, 'dash', step);
+    looks.push({
+      papers: SHADES.map(
+        (shade) =>
+          new THREE.MeshLambertMaterial({
+            color: paper.clone().multiplyScalar(shade),
+            side: THREE.DoubleSide,
+            ...behindLines,
+          }),
+      ),
+      lines: [createPanelLines(THREE, -1, dash), createPanelLines(THREE, 1, dash)],
+    });
+  }
+  const foldLine = new THREE.LineBasicMaterial({ vertexColors: true });
+
+  // 소품과 동물도 시작할 때 모두 만들어 두고, 걷는 중에는 모양만 갈아 끼운다
+  const { decors, animals } = createModels(THREE);
+  const modelPaper = new THREE.MeshLambertMaterial({ vertexColors: true, ...behindLines });
+  const modelLine = new THREE.LineBasicMaterial({ vertexColors: true });
 
   const cells = new Map(); // 지금 화면에 있는 칸
   const pool = []; // 쉬는 칸. 걷는 중에 새로 만들지 않고 여기서 꺼내 쓴다
 
   function createCell() {
-    const mesh = new THREE.Mesh(geometries[0].surface, papers[0]);
+    const mesh = new THREE.Mesh(surface, looks[0].papers[0]);
     mesh.rotation.order = 'YXZ'; // 접는 선의 방향을 먼저 맞춘 뒤 그 선을 축으로 세운다
-    const lines = new THREE.LineSegments(geometries[0].lines, foldLine);
+    const lines = new THREE.LineSegments(looks[0].lines[0], foldLine);
     mesh.add(lines);
     mesh.visible = false;
     group.add(mesh);
-    return { mesh, lines, column: 0, row: 0, opened: false, rise: 0, unfold: 0, delay: 0 };
+
+    // 소품과 동물은 칸 한가운데의 무대에 올린다. 무대의 높이를 0에서 1로 키워 일으켜 세운다.
+    const stage = new THREE.Group();
+    stage.position.z = -PANEL_SIZE / 2;
+    mesh.add(stage);
+    const decor = new THREE.Mesh(decors[0][0].surface, modelPaper);
+    const decorLines = new THREE.LineSegments(decors[0][0].lines, modelLine);
+    decor.add(decorLines);
+    const animalMesh = new THREE.Mesh(animals.fox.surface, modelPaper);
+    const animalLines = new THREE.LineSegments(animals.fox.lines, modelLine);
+    animalMesh.add(animalLines);
+    stage.add(decor, animalMesh);
+
+    // 칸이 많으므로, 실제로 움직인 것만 위치 계산을 다시 한다
+    mesh.traverse((object) => {
+      object.matrixAutoUpdate = false;
+      object.updateMatrix();
+    });
+
+    return {
+      mesh, lines, stage, decor, decorLines, animalMesh, animalLines,
+      column: 0, row: 0, step: 0, opened: false, rise: 0, unfold: 0, delay: 0,
+      // 동물의 상태만 따로 둔다. 나중에 움직임을 붙일 때는 이 값만 바꾸면 된다.
+      animal: { kind: null, pose: 'standing', x: 0, z: 0, baseYaw: 0, yaw: 0 },
+    };
   }
   const largestArea = (CELLS_AHEAD * 2 + 1) ** 2;
   for (let i = 0; i < largestArea; i++) pool.push(createCell());
@@ -201,6 +293,18 @@ function createGround(THREE, reducedMotion) {
   const centerX = (column) => (column + 0.5) * PANEL_SIZE;
   const centerZ = (row) => row * PANEL_SIZE;
   const keyOf = (column, row) => column * 2 ** 21 + row;
+
+  // 출발점에서 몇 칸 떨어졌는지로 테마를 정한다. 어느 방향으로 걸어도 20칸마다 바뀐다.
+  // 값은 테마 번호와 섞인 정도를 합친 단계 번호다. (0 = 사막, 1~3 = 사막에서 눈밭으로, 4 = 눈밭 …)
+  function themeStep(column, row) {
+    const distance = Math.max(Math.abs(column), Math.abs(row));
+    const theme = Math.floor(distance / THEME_CELLS) % THEMES.length;
+    const mixed = Math.max((distance % THEME_CELLS) - (THEME_CELLS - BLEND_CELLS) + 1, 0);
+    return theme * THEME_STEPS + mixed;
+  }
+  function themeStepAt(x, z) {
+    return themeStep(Math.floor(x / PANEL_SIZE), Math.round(z / PANEL_SIZE));
+  }
 
   // 캐릭터에서 칸의 가장 가까운 가장자리까지의 거리 (칸 위에 있으면 음수)
   function distanceTo(cell, x, z) {
@@ -225,9 +329,66 @@ function createGround(THREE, reducedMotion) {
     cell.mesh.rotation.y = Math.atan2(-outX, -outZ);
     // 90° 돌린 칸은 대각선도 같이 돌아가므로 반대 모양을 써서 무늬를 유지한다
     const slant = (cell.column + cell.row) % 2 !== 0;
-    const geometry = geometries[slant !== alongX ? 1 : 0];
-    cell.mesh.geometry = geometry.surface;
-    cell.lines.geometry = geometry.lines;
+    cell.lines.geometry = looks[cell.step].lines[slant !== alongX ? 1 : 0];
+    cell.stage.rotation.y = -cell.mesh.rotation.y; // 접는 선이 바뀌어도 소품은 제자리에 둔다
+  }
+
+  // 칸에 올릴 소품 묶음과 동물을 고른다
+  function dressCell(cell) {
+    const { column, row, animal } = cell;
+    const random = (salt) => cellRandom(column, row, salt);
+    // 섞이는 칸에서는 다음 테마의 소품이 점점 자주 나온다
+    const mixed = (cell.step % THEME_STEPS) / THEME_STEPS;
+    const current = Math.floor(cell.step / THEME_STEPS);
+    const themeIndex = random(1) < mixed ? (current + 1) % THEMES.length : current;
+    const theme = THEMES[themeIndex];
+
+    const decor = decors[themeIndex][Math.floor(random(2) * DECOR_VARIANTS)];
+    const quarterTurn = Math.floor(random(3) * 4) * (Math.PI / 2);
+    cell.decor.geometry = decor.surface;
+    cell.decorLines.geometry = decor.lines;
+    cell.decor.rotation.y = quarterTurn;
+    cell.decor.updateMatrix();
+
+    animal.kind =
+      random(4) < theme.animalChance
+        ? theme.animals[Math.floor(random(5) * theme.animals.length)]
+        : null;
+    cell.animalMesh.visible = animal.kind !== null;
+    if (animal.kind === null) return;
+    // 소품이 없는 빈자리에 세운다
+    const cos = Math.cos(quarterTurn);
+    const sin = Math.sin(quarterTurn);
+    animal.pose = 'standing';
+    animal.x = decor.freeX * cos + decor.freeZ * sin;
+    animal.z = decor.freeZ * cos - decor.freeX * sin;
+    animal.baseYaw = (random(6) - 0.5) * 1.6;
+    animal.yaw = animal.baseYaw;
+    cell.animalMesh.geometry = animals[animal.kind].surface;
+    cell.animalLines.geometry = animals[animal.kind].lines;
+    placeAnimal(cell);
+  }
+
+  // 동물의 상태를 화면에 옮긴다
+  function placeAnimal({ animal, animalMesh }) {
+    animalMesh.position.set(animal.x, 0, animal.z);
+    animalMesh.rotation.y = animal.yaw;
+    animalMesh.updateMatrix();
+  }
+
+  // 제자리에 선 채, 원래 방향에서 조금만 캐릭터 쪽으로 고개를 돌린다
+  function lookAtPlayer(cell, x, z, delta) {
+    const { animal } = cell;
+    const toPlayer = Math.atan2(
+      x - centerX(cell.column) - animal.x,
+      z - centerZ(cell.row) - animal.z,
+    );
+    const away = toPlayer - animal.baseYaw;
+    const turn = Math.atan2(Math.sin(away), Math.cos(away));
+    const target = animal.baseYaw + Math.min(Math.max(turn, -0.7), 0.7);
+    if (Math.abs(target - animal.yaw) < 0.001) return;
+    animal.yaw += (target - animal.yaw) * smoothing(4, delta);
+    placeAnimal(cell);
   }
 
   function addCell(column, row, x, z) {
@@ -239,18 +400,25 @@ function createGround(THREE, reducedMotion) {
     cell.rise = 0;
     cell.unfold = 0;
     cell.delay = random * 1.2; // 한 줄이 동시에 눕지 않고 물결처럼 이어지게 한다
-    cell.mesh.material = papers[Math.floor(random * papers.length)];
+    cell.step = themeStep(column, row);
+    cell.mesh.material = looks[cell.step].papers[Math.floor(random * SHADES.length)];
     placeHinge(cell, x, z);
+    dressCell(cell);
     cells.set(keyOf(column, row), cell);
     return cell;
   }
 
   function applyPose(cell) {
-    const { mesh, rise } = cell;
+    const { mesh, stage, rise } = cell;
     const eased = cell.unfold * cell.unfold * (3 - 2 * cell.unfold);
     mesh.visible = rise > 0;
     mesh.rotation.x = (1 - eased) * (Math.PI / 2);
     mesh.scale.z = Math.max(rise * (2 - rise), 0.001);
+    mesh.updateMatrix();
+    // 종이가 펼쳐지는 만큼 소품도 납작한 상태에서 일어선다
+    stage.visible = eased > 0.02;
+    stage.scale.y = Math.max(eased, 0.02);
+    stage.updateMatrix();
   }
 
   // 걷는 방향. 손가락이 조금 흔들려도 앞뒤 판단이 바뀌지 않도록 천천히 따라간다.
@@ -314,6 +482,7 @@ function createGround(THREE, reducedMotion) {
         if (cell.unfold === 0) cell.rise = Math.max(rise - riseStep, 0);
       }
       if (cell.rise !== rise || cell.unfold !== unfold) applyPose(cell);
+      if (cell.animal.kind !== null && cell.stage.visible) lookAtPlayer(cell, x, z, delta);
 
       if (!keep && cell.rise === 0) {
         cells.delete(key);
@@ -331,40 +500,302 @@ function createGround(THREE, reducedMotion) {
     applyPose(cell);
   }
 
-  return { group, turnToward, update };
+  return { group, turnToward, update, themeStepAt, lineMaterials: [foldLine, modelLine] };
 }
 
-// 칸 하나의 종이 면과 접힌 선. 접는 선이 원점에 오고 종이는 -z 쪽으로 뻗는다.
-function createPanelGeometry(THREE, slant) {
-  const half = PANEL_SIZE / 2;
-  const surface = new THREE.PlaneGeometry(PANEL_SIZE, PANEL_SIZE)
+// 칸 하나의 종이 면. 접는 선이 원점에 오고 종이는 -z 쪽으로 뻗는다.
+function createPanelSurface(THREE) {
+  return new THREE.PlaneGeometry(PANEL_SIZE, PANEL_SIZE)
     .rotateX(-Math.PI / 2)
-    .translate(0, 0, -half);
+    .translate(0, 0, -PANEL_SIZE / 2);
+}
 
+// 칸 테두리와 대각선 점선. 한 번에 그리도록 색까지 함께 담아 둔다.
+function createPanelLines(THREE, slant, dashColor) {
+  const half = PANEL_SIZE / 2;
   const points = [];
-  const addLine = (x1, z1, x2, z2) => points.push(x1, 0, z1 - half, x2, 0, z2 - half);
-  addLine(-half, -half, half, -half);
-  addLine(half, -half, half, half);
-  addLine(half, half, -half, half);
-  addLine(-half, half, -half, -half);
+  const colors = [];
+  const addLine = (x1, z1, x2, z2, color) => {
+    points.push(x1, 0, z1 - half, x2, 0, z2 - half);
+    colors.push(...color.toArray(), ...color.toArray());
+  };
+  const fold = new THREE.Color(COLORS.fold);
+  addLine(-half, -half, half, -half, fold);
+  addLine(half, -half, half, half, fold);
+  addLine(half, half, -half, half, fold);
+  addLine(-half, half, -half, -half, fold);
 
-  // 대각선 점선: 테두리와 한 번에 그리도록 짧은 선들로 미리 나눠 둔다
   const dash = 0.16;
   const gap = 0.12;
   const length = PANEL_SIZE * Math.SQRT2;
   for (let at = 0; at < length; at += dash + gap) {
     const from = (at / length) * PANEL_SIZE - half;
     const to = (Math.min(at + dash, length) / length) * PANEL_SIZE - half;
-    addLine(from, from * slant, to, to * slant);
+    addLine(from, from * slant, to, to * slant, dashColor);
   }
   const lines = new THREE.BufferGeometry();
   lines.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
-  return { surface, lines };
+  lines.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  return lines;
 }
 
-// 칸 위치로 정해지는 0~1 사이 값. 같은 자리로 돌아오면 명암도 그대로다.
-function cellRandom(column, row) {
-  let hash = Math.imul(column, 374761393) + Math.imul(row, 668265263);
+// 단계 번호에 해당하는 테마 색 (섞이는 칸이면 다음 테마와 섞은 색)
+function mixThemeColor(THREE, key, step) {
+  const current = THEMES[Math.floor(step / THEME_STEPS)];
+  const next = THEMES[(Math.floor(step / THEME_STEPS) + 1) % THEMES.length];
+  return new THREE.Color(current[key]).lerp(
+    new THREE.Color(next[key]),
+    (step % THEME_STEPS) / THEME_STEPS,
+  );
+}
+
+// 소품과 동물의 모양. 모두 단순 도형에 엣지 라인을 두른 것이다.
+function createModels(THREE) {
+  // 도형 하나 = [도형, 색, 위치, 회전, 크기]
+  const ball = (radius) => new THREE.IcosahedronGeometry(radius, 1);
+  const stone = (radius) => new THREE.IcosahedronGeometry(radius, 0);
+  const box = (x, y, z) => new THREE.BoxGeometry(x, y, z);
+  const cone = (radius, height, sides) => new THREE.ConeGeometry(radius, height, sides);
+  const tube = (top, bottom, height, sides = 6) =>
+    new THREE.CylinderGeometry(top, bottom, height, sides);
+
+  const flower = (petal, x, z, height) => [
+    [tube(0.03, 0.03, height, 4), '#7fa066', [x, height / 2, z]],
+    ...[0, 1, 2, 3, 4].map((i) => {
+      const angle = (i / 5) * Math.PI * 2;
+      return [
+        box(0.17, 0.05, 0.17),
+        petal,
+        [x + Math.sin(angle) * 0.15, height, z + Math.cos(angle) * 0.15],
+        [0.35, angle, 0, 'YXZ'],
+      ];
+    }),
+    [stone(0.09), '#f2c14e', [x, height + 0.04, z]],
+  ];
+  const tulip = (petal, x, z, height) => [
+    [tube(0.03, 0.03, height, 4), '#7fa066', [x, height / 2, z]],
+    [tube(0.15, 0.07, 0.24, 5), petal, [x, height + 0.1, z]],
+  ];
+
+  const shapes = {
+    // 사막
+    cactus: [
+      [tube(0.17, 0.2, 1.3), '#8fb083', [0, 0.65, 0]],
+      [box(0.34, 0.15, 0.15), '#8fb083', [0.28, 0.6, 0]],
+      [box(0.15, 0.42, 0.15), '#8fb083', [0.4, 0.82, 0]],
+      [box(0.3, 0.14, 0.14), '#8fb083', [-0.26, 0.42, 0]],
+      [box(0.14, 0.34, 0.14), '#8fb083', [-0.36, 0.6, 0]],
+    ],
+    rock: [
+      [stone(0.34), '#d3a67c', [0, 0.2, 0], [0.3, 0.4, 0], [1.2, 0.8, 1]],
+      [stone(0.18), '#c4946a', [0.4, 0.1, 0.18], [0, 0.9, 0.2]],
+    ],
+    dune: [[cone(0.55, 0.4, 4), '#efcf98', [0, 0.2, 0], [0, 0.5, 0], [1, 1, 0.75]]],
+    // 눈밭
+    snowTree: [
+      [tube(0.09, 0.11, 0.3), '#b39c86', [0, 0.15, 0]],
+      [cone(0.5, 0.75, 6), '#e4eef5', [0, 0.65, 0]],
+      [cone(0.36, 0.65, 6), '#f4f9fc', [0, 1.15, 0]],
+    ],
+    snowman: [
+      [ball(0.32), '#fbfdff', [0, 0.28, 0]],
+      [ball(0.22), '#fbfdff', [0, 0.74, 0]],
+      [cone(0.05, 0.2, 4), '#e08a53', [0, 0.75, 0.28], [Math.PI / 2, 0, 0]],
+      [tube(0.14, 0.14, 0.18), '#7c8ba3', [0, 1, 0]],
+    ],
+    ice: [
+      [new THREE.OctahedronGeometry(0.3), '#c3dff0', [0, 0.38, 0], [0, 0.3, 0.1], [0.7, 1.5, 0.7]],
+      [new THREE.OctahedronGeometry(0.2), '#d6eaf6', [0.3, 0.2, 0.1], [0, 0.8, -0.3], [0.7, 1.4, 0.7]],
+    ],
+    // 꽃밭
+    daisy: [...flower('#ffffff', -0.15, 0.05, 0.6), ...flower('#f7b7c8', 0.28, -0.12, 0.42)],
+    tulip: [
+      ...tulip('#e98b93', 0, 0, 0.5),
+      ...tulip('#f3b46b', 0.3, 0.14, 0.36),
+      ...tulip('#b99ad1', -0.26, 0.16, 0.4),
+    ],
+    bush: [
+      [ball(0.32), '#b5cf95', [0, 0.22, 0], [0, 0, 0], [1.2, 0.9, 1]],
+      [stone(0.07), '#f29bb1', [0.16, 0.48, 0.12]],
+      [stone(0.07), '#ffffff', [-0.2, 0.44, 0.14]],
+    ],
+    // 소나무 숲
+    pine: [
+      [tube(0.1, 0.13, 0.35), '#a98868', [0, 0.17, 0]],
+      [cone(0.55, 0.7, 7), '#7fa277', [0, 0.65, 0]],
+      [cone(0.43, 0.62, 7), '#8bad80', [0, 1.05, 0]],
+      [cone(0.3, 0.55, 7), '#98b98b', [0, 1.42, 0]],
+    ],
+    stump: [
+      [tube(0.24, 0.29, 0.28, 7), '#b8946f', [0, 0.14, 0]],
+      [tube(0.19, 0.19, 0.03, 7), '#e6cfa8', [0, 0.29, 0]],
+    ],
+    mushroom: [
+      [tube(0.07, 0.09, 0.26), '#f5ecd9', [0, 0.13, 0]],
+      [cone(0.23, 0.2, 7), '#d9785f', [0, 0.34, 0]],
+      [tube(0.05, 0.06, 0.16), '#f5ecd9', [0.25, 0.08, 0.12]],
+      [cone(0.15, 0.14, 7), '#e39a7c', [0.25, 0.22, 0.12]],
+    ],
+    // 동물 (모두 +z 쪽을 보고 선다)
+    bear: [
+      [ball(0.46), '#a97e5c', [0, 0.45, 0]],
+      [ball(0.14), '#a97e5c', [-0.29, 0.86, 0.04]],
+      [ball(0.14), '#a97e5c', [0.29, 0.86, 0.04]],
+      [stone(0.17), '#e3c7a3', [0, 0.46, 0.4], [0, 0, 0], [1.1, 0.8, 0.7]],
+      ...face(0.15, 0.62, 0.39, 0.52, 0.53),
+    ],
+    rabbit: [
+      [ball(0.32), '#f6f0e6', [0, 0.31, 0]],
+      [box(0.11, 0.46, 0.07), '#f6f0e6', [-0.12, 0.8, 0], [0, 0, 0.12]],
+      [box(0.11, 0.46, 0.07), '#f6f0e6', [0.12, 0.8, 0], [0, 0, -0.12]],
+      [stone(0.1), '#ffffff', [0, 0.2, -0.32]],
+      ...face(0.11, 0.42, 0.28, 0.34, 0.32),
+    ],
+    fox: [
+      [ball(0.34), '#e5ab6b', [0, 0.33, 0], [0, 0, 0], [0.95, 0.95, 1.1]],
+      [cone(0.18, 0.5, 3), '#e5ab6b', [-0.18, 0.8, 0.02], [0, 0, 0.14], [1, 1, 0.5]],
+      [cone(0.18, 0.5, 3), '#e5ab6b', [0.18, 0.8, 0.02], [0, 0, -0.14], [1, 1, 0.5]],
+      [cone(0.12, 0.24, 5), '#fbecd2', [0, 0.3, 0.44], [Math.PI / 2, 0, 0]],
+      [tube(0.15, 0.06, 0.62, 5), '#e5ab6b', [0, 0.38, -0.58], [-0.95, 0, 0]],
+      [cone(0.15, 0.26, 5), '#fbecd2', [0, 0.635, -0.94], [-0.95, 0, 0]],
+      ...face(0.13, 0.44, 0.32, 0.3, 0.57),
+    ],
+  };
+
+  // 눈 두 개와 코: 어느 쪽을 보고 있는지 알 수 있게 한다
+  function face(eyeX, eyeY, eyeZ, noseY, noseZ) {
+    const dark = '#5a4a40';
+    return [
+      [box(0.06, 0.07, 0.04), dark, [-eyeX, eyeY, eyeZ]],
+      [box(0.06, 0.07, 0.04), dark, [eyeX, eyeY, eyeZ]],
+      [box(0.07, 0.05, 0.04), dark, [0, noseY, noseZ]],
+    ];
+  }
+
+  // 도형들을 면 하나, 선 하나로 합친다. 그래서 소품이 몇 개든 한 칸에 두 번만 그린다.
+  function merge(placedShapes) {
+    const positions = [];
+    const normals = [];
+    const colors = [];
+    const linePositions = [];
+    const lineColors = [];
+    for (const { name, matrix } of placedShapes) {
+      for (const [geometry, color, position, rotation = [0, 0, 0], scale = [1, 1, 1]] of shapes[name]) {
+        const placed = new THREE.Matrix4().compose(
+          new THREE.Vector3(...position),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(...rotation)),
+          new THREE.Vector3(...scale),
+        );
+        const part = (geometry.index ? geometry.toNonIndexed() : geometry.clone())
+          .applyMatrix4(placed)
+          .applyMatrix4(matrix);
+        part.computeVertexNormals();
+        const faceColor = new THREE.Color(color);
+        const lineColor = faceColor.clone().multiplyScalar(0.45);
+        for (const value of part.attributes.position.array) positions.push(value);
+        for (const value of part.attributes.normal.array) normals.push(value);
+        for (let i = 0; i < part.attributes.position.count; i++) colors.push(...faceColor.toArray());
+        const edges = new THREE.EdgesGeometry(part).attributes.position;
+        for (const value of edges.array) linePositions.push(value);
+        for (let i = 0; i < edges.count; i++) lineColors.push(...lineColor.toArray());
+      }
+    }
+    const surface = new THREE.BufferGeometry();
+    surface.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    surface.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    surface.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    const lines = new THREE.BufferGeometry();
+    lines.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
+    lines.setAttribute('color', new THREE.Float32BufferAttribute(lineColors, 3));
+    return { surface, lines };
+  }
+
+  // 테마마다 소품 2~3개짜리 배치를 여러 벌 만든다.
+  // 칸을 넷으로 나눈 자리 중 하나는 항상 비워 두어 동물이 설 수 있게 한다.
+  const decors = THEMES.map((theme, themeIndex) =>
+    Array.from({ length: DECOR_VARIANTS }, (_, variant) => {
+      const random = (salt) => cellRandom(themeIndex, variant, salt + 10);
+      const spots = [[-1, -1], [1, 1], [1, -1]].slice(0, variant % 2 === 0 ? 2 : 3);
+      const placedShapes = spots.map(([x, z], i) => {
+        const size = 0.85 + random(i * 5) * 0.3;
+        return {
+          name: theme.props[Math.floor(random(i * 5 + 1) * theme.props.length)],
+          matrix: new THREE.Matrix4().compose(
+            new THREE.Vector3(
+              x + (random(i * 5 + 2) - 0.5) * 0.5,
+              0,
+              z + (random(i * 5 + 3) - 0.5) * 0.5,
+            ),
+            new THREE.Quaternion().setFromEuler(
+              new THREE.Euler(0, (random(i * 5 + 4) - 0.5) * 1.2, 0),
+            ),
+            new THREE.Vector3(size, size, size),
+          ),
+        };
+      });
+      return { ...merge(placedShapes), freeX: -1, freeZ: 1 };
+    }),
+  );
+
+  const animals = {};
+  for (const name of new Set(THEMES.flatMap((theme) => theme.animals))) {
+    animals[name] = merge([{ name, matrix: new THREE.Matrix4() }]);
+  }
+  return { decors, animals };
+}
+
+// 하늘과 빛: 하루의 때와 지금 서 있는 칸의 테마에 맞춰 색을 부드럽게 바꾼다
+function createSky(THREE, { scene, light, sun, lineMaterials }) {
+  const skies = Array.from({ length: THEMES.length * THEME_STEPS }, (_, step) =>
+    mixThemeColor(THREE, 'sky', step),
+  );
+  const phases = DAY_PHASES.map((phase) => ({
+    ...phase,
+    sky: new THREE.Color(phase.sky),
+    light: new THREE.Color(phase.light),
+    sun: new THREE.Color(phase.sun),
+    line: new THREE.Color(phase.line),
+  }));
+
+  scene.background = skies[0].clone();
+  // 서 있는 종이가 하늘을 가리므로, 먼 종이에 하늘색이 옅게 스미게 한다
+  scene.fog = new THREE.Fog(scene.background, 11, 30);
+
+  const themeSky = skies[0].clone();
+  const laterSky = new THREE.Color();
+  let time = 0; // 0에서 시작해 1이 되면 하루가 지난다
+
+  function update(themeStep, delta) {
+    time = (time + delta / DAY_SECONDS) % 1;
+    const position = time * phases.length;
+    const index = Math.floor(position);
+    const now = phases[index];
+    const later = phases[(index + 1) % phases.length];
+    const linear = position - index;
+    const ratio = linear * linear * (3 - 2 * linear);
+
+    // 테마의 하늘색은 칸마다 뚝뚝 바뀌지 않게 천천히 따라간다
+    themeSky.lerp(skies[themeStep], smoothing(1.2, delta));
+    laterSky.copy(themeSky).lerp(later.sky, later.skyMix);
+    scene.background.copy(themeSky).lerp(now.sky, now.skyMix).lerp(laterSky, ratio);
+    scene.fog.color.copy(scene.background);
+
+    light.color.copy(now.light).lerp(later.light, ratio);
+    light.intensity = now.lightPower + (later.lightPower - now.lightPower) * ratio;
+    sun.color.copy(now.sun).lerp(later.sun, ratio);
+    sun.intensity = now.sunPower + (later.sunPower - now.sunPower) * ratio;
+    // 선은 빛을 받지 않으므로 밤에 혼자 밝아 보이지 않게 함께 어둡게 한다
+    for (const material of lineMaterials) material.color.copy(now.line).lerp(later.line, ratio);
+  }
+
+  return { update };
+}
+
+// 칸 위치로 정해지는 0~1 사이 값. 같은 자리로 돌아오면 명암과 소품도 그대로다.
+// salt를 다르게 주면 같은 칸에서도 서로 다른 값이 나온다.
+function cellRandom(column, row, salt = 0) {
+  let hash =
+    Math.imul(column, 374761393) + Math.imul(row, 668265263) + Math.imul(salt, 1440662683);
   hash = Math.imul(hash ^ (hash >>> 13), 1274126177);
   return ((hash ^ (hash >>> 16)) >>> 0) / 2 ** 32;
 }
