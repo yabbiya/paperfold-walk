@@ -7,7 +7,6 @@ const COLORS = {
   body: '#fffdf6',
   bodyLine: '#8a857c',
   nose: '#d9785f',
-  shadow: '#6b604c',
 };
 const PANEL_SIZE = 4; // 종이 면 한 칸의 크기
 const CELLS_AHEAD = 5; // 걷는 방향 앞쪽으로 미리 만들어 둘 칸 수
@@ -22,8 +21,10 @@ const EDGE_TONE = 0.36; // 소품·동물 모서리 선의 밝기 (그 면의 �
 const GRAIN_PIXELS = 256; // 종이 결 그림의 크기
 const GRAIN_SIZE = 2; // 결 그림 한 장이 덮는 거리. 칸 크기를 나눠떨어지게 해야 이음매가 없다
 const GRAIN_FIBERS = 170; // 결 그림 한 장에 그리는 섬유 가닥 수
-const SHADOW_OPACITY = 0.16; // 캐릭터·소품·동물 발밑 그림자의 진하기
-const THEME_CELLS = 20; // 이만큼 걸어가면 다음 테마로 바뀐다
+const SNOW_DETAIL = 5; // 눈사람의 눈덩이를 얼마나 잘게 나눌지 (클수록 동그랗다)
+const SHADOW_PIXELS = 1024; // 그림자 그림의 크기. 폰이 버거우면 512로 낮춘다
+const SHADOW_STRENGTH = 0.85; // 그림자의 진하기 (0 = 없음, 1 = 햇빛이 완전히 가려짐)
+const THEME_CELLS = 10; // 이만큼 걸어가면 다음 테마로 바뀐다
 const BLEND_CELLS = 3; // 바뀌기 직전, 두 테마가 섞이는 칸 수
 const THEME_STEPS = BLEND_CELLS + 1; // 테마 하나가 갖는 색 단계 (본래 색 + 섞인 색)
 const DECOR_VARIANTS = 8; // 테마마다 미리 만들어 둘 소품 배치 수
@@ -97,28 +98,24 @@ async function start() {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(45, 1, 1, 100);
 
-  // 왼쪽에서 비스듬히 드는 빛으로 종이 면마다 명암을 준다 (실시간 그림자는 쓰지 않는다).
+  // 왼쪽에서 비스듬히 드는 빛으로 종이 면마다 명암을 주고, 실제 모양대로 그림자를 드리운다.
   // 밝기와 색은 createSky()가 하루의 때에 맞춰 매 프레임 정한다.
   const light = new THREE.HemisphereLight('#ffffff', '#e8dcc4');
   scene.add(light);
   const sun = new THREE.DirectionalLight('#ffffff');
   sun.position.set(-6, 6.5, 2.5);
-  scene.add(sun);
+  scene.add(sun, sun.target);
+  renderer.shadowMap.enabled = true;
+  const sunShadow = createSunShadow(THREE, sun);
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const grain = createPaperGrain(THREE);
   // 바닥을 비스듬히 볼 때 결이 뭉개지지 않게 한다
   grain.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-  const shadowMaterial = new THREE.MeshBasicMaterial({
-    color: COLORS.shadow,
-    transparent: true,
-    opacity: SHADOW_OPACITY,
-    depthWrite: false,
-  });
-  const ground = createGround(THREE, reducedMotion, grain, shadowMaterial);
+  const ground = createGround(THREE, reducedMotion, grain);
   scene.add(ground.group);
   const sky = createSky(THREE, { scene, light, sun, lineMaterials: ground.lineMaterials });
-  const { player, body } = createPlayer(THREE, shadowMaterial);
+  const { player, body } = createPlayer(THREE);
   scene.add(player);
 
   // ── 키 입력 ──
@@ -170,6 +167,7 @@ async function start() {
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    sunShadow.fit(camera);
   }
   window.addEventListener('resize', resize);
   resize();
@@ -221,6 +219,7 @@ async function start() {
     cameraFocus.lerp(player.position, smoothing(5, delta));
     camera.position.copy(cameraFocus).add(cameraOffset);
     camera.lookAt(cameraFocus.x, 0.6, cameraFocus.z);
+    sunShadow.follow(player.position.x, player.position.z);
 
     renderer.render(scene, camera);
   });
@@ -283,7 +282,7 @@ function createPaperGrain(THREE) {
 //   rise   0 = 바닥 아래에 숨음, 1 = 접힌 채 다 올라옴
 //   unfold 0 = 수직으로 서 있음, 1 = 바닥에 펼쳐져 누움
 // 목표만 바꾸면 값이 그쪽으로 움직이므로, 도중에 되돌아 걸어도 튀지 않고 이어진다.
-function createGround(THREE, reducedMotion, grain, shadowMaterial) {
+function createGround(THREE, reducedMotion, grain) {
   const group = new THREE.Group();
   // 면을 살짝 뒤로 밀어, 겹쳐 있는 접힌 선이 깜빡이지 않게 한다
   const behindLines = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
@@ -322,6 +321,7 @@ function createGround(THREE, reducedMotion, grain, shadowMaterial) {
   function createCell() {
     const mesh = new THREE.Mesh(surfaces[0], looks[0].papers[0]);
     mesh.rotation.order = 'YXZ'; // 접는 선의 방향을 먼저 맞춘 뒤 그 선을 축으로 세운다
+    mesh.receiveShadow = true;
     const lines = new THREE.LineSegments(looks[0].lines[0], foldLine);
     mesh.add(lines);
     mesh.visible = false;
@@ -333,12 +333,14 @@ function createGround(THREE, reducedMotion, grain, shadowMaterial) {
     mesh.add(stage);
     const decor = new THREE.Mesh(decors[0][0].surface, modelPaper);
     const decorLines = new THREE.LineSegments(decors[0][0].lines, modelLine);
-    const decorShadow = new THREE.Mesh(decors[0][0].shadow, shadowMaterial);
-    decor.add(decorLines, decorShadow);
+    decor.add(decorLines);
     const animalMesh = new THREE.Mesh(animals.fox.surface, modelPaper);
     const animalLines = new THREE.LineSegments(animals.fox.lines, modelLine);
-    const animalShadow = new THREE.Mesh(animals.fox.shadow, shadowMaterial);
-    animalMesh.add(animalLines, animalShadow);
+    animalMesh.add(animalLines);
+    for (const model of [decor, animalMesh]) {
+      model.castShadow = true;
+      model.receiveShadow = true;
+    }
     stage.add(decor, animalMesh);
 
     // 칸이 많으므로, 실제로 움직인 것만 위치 계산을 다시 한다
@@ -349,8 +351,8 @@ function createGround(THREE, reducedMotion, grain, shadowMaterial) {
 
     return {
       mesh, lines, stage,
-      decor, decorLines, decorShadow,
-      animalMesh, animalLines, animalShadow,
+      decor, decorLines,
+      animalMesh, animalLines,
       column: 0, row: 0, step: 0, opened: false, rise: 0, unfold: 0, delay: 0,
       // 동물의 상태만 따로 둔다. 나중에 움직임을 붙일 때는 이 값만 바꾸면 된다.
       animal: { kind: null, pose: 'standing', x: 0, z: 0, baseYaw: 0, yaw: 0 },
@@ -363,7 +365,7 @@ function createGround(THREE, reducedMotion, grain, shadowMaterial) {
   const centerZ = (row) => row * PANEL_SIZE;
   const keyOf = (column, row) => column * 2 ** 21 + row;
 
-  // 출발점에서 몇 칸 떨어졌는지로 테마를 정한다. 어느 방향으로 걸어도 20칸마다 바뀐다.
+  // 출발점에서 몇 칸 떨어졌는지로 테마를 정한다. 어느 방향으로 걸어도 THEME_CELLS칸마다 바뀐다.
   // 값은 테마 번호와 섞인 정도를 합친 단계 번호다. (0 = 사막, 1~3 = 사막에서 눈밭으로, 4 = 눈밭 …)
   function themeStep(column, row) {
     const distance = Math.max(Math.abs(column), Math.abs(row));
@@ -419,7 +421,6 @@ function createGround(THREE, reducedMotion, grain, shadowMaterial) {
     const quarterTurn = Math.floor(random(3) * 4) * (Math.PI / 2);
     cell.decor.geometry = decor.surface;
     cell.decorLines.geometry = decor.lines;
-    cell.decorShadow.geometry = decor.shadow;
     cell.decor.rotation.y = quarterTurn;
     cell.decor.updateMatrix();
 
@@ -439,7 +440,6 @@ function createGround(THREE, reducedMotion, grain, shadowMaterial) {
     animal.yaw = animal.baseYaw;
     cell.animalMesh.geometry = animals[animal.kind].surface;
     cell.animalLines.geometry = animals[animal.kind].lines;
-    cell.animalShadow.geometry = animals[animal.kind].shadow;
     placeAnimal(cell);
   }
 
@@ -628,10 +628,15 @@ function mixThemeColor(THREE, key, step) {
   );
 }
 
-// 소품과 동물의 모양. 모두 단순 도형에 엣지 라인을 두른 것이다.
+// 소품과 동물의 모양. 단순 도형에 엣지 라인을 두른 것이다 (눈덩이만 선 없이 매끈하다).
 function createModels(THREE) {
   // 도형 하나 = [도형, 색, 위치, 회전, 크기]
   const ball = (radius) => new THREE.IcosahedronGeometry(radius, 1);
+  const snowball = (radius) => {
+    const geometry = new THREE.IcosahedronGeometry(radius, SNOW_DETAIL);
+    geometry.userData.smooth = true; // 각진 면과 모서리 선 없이 둥글게 보이게 한다
+    return geometry;
+  };
   const stone = (radius) => new THREE.IcosahedronGeometry(radius, 0);
   const box = (x, y, z) => new THREE.BoxGeometry(x, y, z);
   const cone = (radius, height, sides) => new THREE.ConeGeometry(radius, height, sides);
@@ -669,7 +674,7 @@ function createModels(THREE) {
       [stone(0.34), '#d3a67c', [0, 0.2, 0], [0.3, 0.4, 0], [1.2, 0.8, 1]],
       [stone(0.18), '#c4946a', [0.4, 0.1, 0.18], [0, 0.9, 0.2]],
     ],
-    dune: [[cone(0.55, 0.4, 4), '#efcf98', [0, 0.2, 0], [0, 0.5, 0], [1, 1, 0.75]]],
+    dune: [[cone(0.55, 0.7, 4), '#efcf98', [0, 0.35, 0], [0, 0.5, 0], [1, 1, 0.75]]],
     // 눈밭
     snowTree: [
       [tube(0.09, 0.11, 0.3), '#b39c86', [0, 0.15, 0]],
@@ -677,8 +682,8 @@ function createModels(THREE) {
       [cone(0.36, 0.65, 6), '#f4f9fc', [0, 1.15, 0]],
     ],
     snowman: [
-      [ball(0.32), '#fbfdff', [0, 0.28, 0]],
-      [ball(0.22), '#fbfdff', [0, 0.74, 0]],
+      [snowball(0.32), '#fbfdff', [0, 0.28, 0]],
+      [snowball(0.22), '#fbfdff', [0, 0.74, 0]],
       [cone(0.05, 0.2, 4), '#e08a53', [0, 0.75, 0.28], [Math.PI / 2, 0, 0]],
       [tube(0.14, 0.14, 0.18), '#7c8ba3', [0, 1, 0]],
     ],
@@ -759,9 +764,7 @@ function createModels(THREE) {
     const linePositions = [];
     const lineColors = [];
     const uvs = [];
-    const shadows = [];
     for (const { name, matrix } of placedShapes) {
-      const bounds = new THREE.Box3();
       for (const [geometry, color, position, rotation = [0, 0, 0], scale = [1, 1, 1]] of shapes[name]) {
         const placed = new THREE.Matrix4().compose(
           new THREE.Vector3(...position),
@@ -771,19 +774,19 @@ function createModels(THREE) {
         const part = (geometry.index ? geometry.toNonIndexed() : geometry.clone())
           .applyMatrix4(placed)
           .applyMatrix4(matrix);
-        part.computeVertexNormals();
-        bounds.union(new THREE.Box3().setFromBufferAttribute(part.attributes.position));
+        const { smooth } = geometry.userData;
+        if (!smooth) part.computeVertexNormals();
         addGrainUvs(part, uvs);
         const faceColor = new THREE.Color(color);
         const lineColor = faceColor.clone().multiplyScalar(EDGE_TONE);
         for (const value of part.attributes.position.array) positions.push(value);
         for (const value of part.attributes.normal.array) normals.push(value);
         for (let i = 0; i < part.attributes.position.count; i++) colors.push(...faceColor.toArray());
+        if (smooth) continue;
         const edges = new THREE.EdgesGeometry(part).attributes.position;
         for (const value of edges.array) linePositions.push(value);
         for (let i = 0; i < edges.count; i++) lineColors.push(...lineColor.toArray());
       }
-      shadows.push(createShadow(bounds));
     }
     const surface = new THREE.BufferGeometry();
     surface.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -793,42 +796,27 @@ function createModels(THREE) {
     const lines = new THREE.BufferGeometry();
     lines.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
     lines.setAttribute('color', new THREE.Float32BufferAttribute(lineColors, 3));
-    return { surface, lines, shadow: joinShadows(shadows) };
+    return { surface, lines };
   }
 
   // 면마다 가장 정면으로 보이는 방향에서 결을 입혀, 결이 늘어나지 않게 한다
   function addGrainUvs(part, uvs) {
     const { position, normal } = part.attributes;
-    for (let i = 0; i < position.count; i++) {
-      const x = Math.abs(normal.getX(i));
-      const y = Math.abs(normal.getY(i));
-      const z = Math.abs(normal.getZ(i));
+    // 세모 하나의 세 꼭짓점은 같은 방향에서 입혀야 그 안에서 결이 일그러지지 않는다
+    const facing = (get, first) => Math.abs(get(first) + get(first + 1) + get(first + 2));
+    for (let first = 0; first < position.count; first += 3) {
+      const x = facing((i) => normal.getX(i), first);
+      const y = facing((i) => normal.getY(i), first);
+      const z = facing((i) => normal.getZ(i), first);
       const fromSide = x > y && x > z;
       const fromTop = !fromSide && y > z;
-      uvs.push(
-        (fromSide ? position.getZ(i) : position.getX(i)) / GRAIN_SIZE,
-        (fromTop ? position.getZ(i) : position.getY(i)) / GRAIN_SIZE,
-      );
+      for (let i = first; i < first + 3; i++) {
+        uvs.push(
+          (fromSide ? position.getZ(i) : position.getX(i)) / GRAIN_SIZE,
+          (fromTop ? position.getZ(i) : position.getY(i)) / GRAIN_SIZE,
+        );
+      }
     }
-  }
-
-  // 모양이 차지하는 자리보다 조금 넓은 동그라미
-  function createShadow(bounds) {
-    const center = bounds.getCenter(new THREE.Vector3());
-    const size = bounds.getSize(new THREE.Vector3());
-    const radius = ((size.x + size.z) / 4) * 1.15;
-    return new THREE.CircleGeometry(radius, 20)
-      .rotateX(-Math.PI / 2)
-      .translate(center.x, 0.01, center.z)
-      .toNonIndexed();
-  }
-
-  // 한 칸의 그림자들도 하나로 합쳐 한 번에 그린다
-  function joinShadows(circles) {
-    const joined = new THREE.BufferGeometry();
-    const positions = circles.flatMap((circle) => [...circle.attributes.position.array]);
-    joined.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    return joined;
   }
 
   // 테마마다 소품 2~3개짜리 배치를 여러 벌 만든다.
@@ -863,6 +851,75 @@ function createModels(THREE) {
     animals[name] = merge([{ name, matrix: new THREE.Matrix4() }]);
   }
   return { decors, animals };
+}
+
+// 햇빛 그림자: 카메라에 보이는 바닥만큼만 좁게 비추고, 캐릭터를 따라 옮긴다.
+// 범위가 좁을수록 같은 크기의 그림으로도 그림자가 또렷하다.
+function createSunShadow(THREE, sun) {
+  const { shadow } = sun;
+  sun.castShadow = true;
+  shadow.mapSize.set(SHADOW_PIXELS, SHADOW_PIXELS);
+  shadow.intensity = SHADOW_STRENGTH;
+  shadow.normalBias = 0.03; // 빛을 비껴 받는 면에 얼룩무늬가 생기지 않게 한다
+
+  // 빛에서 바라본 오른쪽·위·뒤쪽 방향
+  const distance = 30;
+  const offset = sun.position.clone().setLength(distance);
+  const right = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const back = new THREE.Vector3();
+  new THREE.Matrix4()
+    .lookAt(offset, new THREE.Vector3(), new THREE.Vector3(0, 1, 0))
+    .extractBasis(right, up, back);
+
+  // 캐릭터 기준으로 그림자가 필요한 공간
+  const farthest = OPEN_DISTANCE + PANEL_SIZE + 2.5; // 가장 멀리 펼쳐진 칸의 끝 (뒷걸음칠 여유 포함)
+  const nearest = 6; // 화면 아래쪽 끝보다 조금 뒤
+  const tallest = PANEL_SIZE; // 접혀 올라오는 칸에 실린 소품은 이 높이까지 뜬다
+  const margin = 2.5; // 화면 밖 소품이 화면 안으로 드리우는 그림자와 카메라가 늦게 따라오는 몫
+
+  function fit(camera) {
+    const [, cameraHeight, cameraBack] = CAMERA_OFFSET;
+    const spread = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
+    const bounds = new THREE.Box3();
+    for (let z = nearest; z >= -farthest; z -= 0.5) {
+      const halfWidth = Math.min(Math.hypot(cameraHeight, cameraBack - z) * spread + margin, farthest);
+      for (const x of [-halfWidth, halfWidth]) {
+        for (const y of [0, tallest]) {
+          const point = new THREE.Vector3(x, y, z);
+          bounds.expandByPoint(new THREE.Vector3(point.dot(right), point.dot(up), point.dot(back)));
+        }
+      }
+    }
+    const view = shadow.camera;
+    view.left = bounds.min.x;
+    view.right = bounds.max.x;
+    view.bottom = bounds.min.y;
+    view.top = bounds.max.y;
+    view.near = distance - bounds.max.z - 1;
+    view.far = distance - bounds.min.z + 1;
+    view.updateProjectionMatrix();
+  }
+
+  // 그림자 그림의 점 하나 단위로만 옮겨, 걸을 때 그림자 가장자리가 자글거리지 않게 한다
+  const center = new THREE.Vector3();
+  function follow(x, z) {
+    const view = shadow.camera;
+    const stepX = (view.right - view.left) / SHADOW_PIXELS;
+    const stepY = (view.top - view.bottom) / SHADOW_PIXELS;
+    center.set(x, 0, z);
+    const alongRight = Math.round(center.dot(right) / stepX) * stepX;
+    const alongUp = Math.round(center.dot(up) / stepY) * stepY;
+    const alongBack = center.dot(back);
+    sun.target.position
+      .set(0, 0, 0)
+      .addScaledVector(right, alongRight)
+      .addScaledVector(up, alongUp)
+      .addScaledVector(back, alongBack);
+    sun.position.copy(sun.target.position).add(offset);
+  }
+
+  return { fit, follow };
 }
 
 // 하늘과 빛: 하루의 때와 지금 서 있는 칸의 테마에 맞춰 색을 부드럽게 바꾼다
@@ -921,10 +978,10 @@ function cellRandom(column, row, salt = 0) {
   return ((hash ^ (hash >>> 16)) >>> 0) / 2 ** 32;
 }
 
-// 캐릭터: 종이 상자 몸통 + 앞쪽을 알려 주는 코 + 발밑의 옅은 얼룩
-function createPlayer(THREE, shadowMaterial) {
+// 캐릭터: 종이 상자 몸통 + 앞쪽을 알려 주는 코
+function createPlayer(THREE) {
   const player = new THREE.Group();
-  const body = new THREE.Group(); // 통통 튈 때 얼룩은 바닥에 남도록 몸만 묶는다
+  const body = new THREE.Group(); // 통통 튀는 움직임은 몸에만 준다
   player.add(body);
 
   const boxGeometry = new THREE.BoxGeometry(0.6, 0.9, 0.45);
@@ -953,12 +1010,10 @@ function createPlayer(THREE, shadowMaterial) {
   nose.position.set(0, 0.62, 0.33);
   body.add(nose);
 
-  const shadow = new THREE.Mesh(
-    new THREE.CircleGeometry(0.46, 32).rotateX(-Math.PI / 2),
-    shadowMaterial,
-  );
-  shadow.position.y = 0.01;
-  player.add(shadow);
+  for (const part of [box, nose]) {
+    part.castShadow = true;
+    part.receiveShadow = true;
+  }
 
   return { player, body };
 }
