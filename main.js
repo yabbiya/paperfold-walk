@@ -37,11 +37,16 @@ const WALK_SPEED = 4; // 1초에 움직이는 거리
 const PLAYER_RADIUS = 0.34; // 부딪힘을 판정할 때 캐릭터를 둥글게 본 반지름
 const SIDESTEP = 0.5; // 정면으로 부딪혔을 때 옆으로 비켜 가는 세기 (0 = 그대로 멈춤)
 const MAX_DRAG = 64; // 이만큼(px) 끌면 최고 속도
-const CAMERA_OFFSET = [0, 5.5, 8]; // 캐릭터 기준 카메라 위치 (좌우, 높이, 뒤쪽)
+const CAMERA_OFFSET = [0, 5, 8.6]; // 캐릭터 기준 카메라 위치 (좌우, 높이, 뒤쪽)
+const CAMERA_FOV = 48; // 위아래로 보이는 각도
+const CAMERA_LOOK = 2.8; // 카메라가 바라보는 높이. 클수록 하늘이 넓어지고 캐릭터가 화면 아래로 간다
+const SUN_RISE = -0.12; // 해가 뜨는 때와 지는 때 (하루를 0~1로 본 값, 0 = 아침)
+const SUN_SET = 0.62;
 
 // 출발점에서 멀어질수록 이 순서로 바뀌고, 끝나면 처음으로 돌아간다.
 //   soil   바닥의 두 가지 색. 얼룩처럼 부드럽게 섞인다
 //   haze   먼 곳이 하늘색에 잠기는 정도
+//   hills  먼 산의 색(color), 능선의 둥근 정도(round, 0 = 뾰족), 눈 덮인 정도(snow)
 //   large  부딪히는 큰 소품. 한 칸의 네 자리 중 fill 비율만큼 채운다
 //   small  밟고 지나가는 작은 소품. 한 칸에 sprinkle개까지 흩뿌린다
 // 소품 이름은 createModels()에 있는 모양 이름이고, 여러 번 적으면 그만큼 자주 나온다.
@@ -51,6 +56,7 @@ const THEMES = [
     soil: ['#f0d6a6', '#e2bb82'],
     sky: '#f6cd97',
     haze: 0.032,
+    hills: { color: '#c98a58', round: 0.8, snow: 0 },
     large: ['saguaro', 'saguaro', 'barrel', 'barrel', 'prickly', 'prickly', 'rock', 'dune'],
     fill: 0.5,
     small: ['pebbles'],
@@ -63,6 +69,7 @@ const THEMES = [
     soil: ['#f6f9fc', '#dde8f1'],
     sky: '#b9d6ec',
     haze: 0.032,
+    hills: { color: '#7fa3c4', round: 0, snow: 1 },
     large: ['snowPine', 'snowPine', 'snowman', 'ice'],
     fill: 0.56,
     small: ['snowMound'],
@@ -75,6 +82,7 @@ const THEMES = [
     soil: ['#d3dfa0', '#b5cb80'],
     sky: '#f5c6d3',
     haze: 0.032,
+    hills: { color: '#8fb57c', round: 1, snow: 0 },
     large: ['bush'],
     fill: 0.32,
     small: ['daisy', 'daisy', 'tulip', 'tulip', 'grass', 'grass', 'grass'],
@@ -87,6 +95,7 @@ const THEMES = [
     soil: ['#a3b163', '#788a42'],
     sky: '#cfd9a4',
     haze: 0.043,
+    hills: { color: '#557f55', round: 0.4, snow: 0 },
     large: ['cedar', 'cedar', 'cedar', 'cedar', 'pine', 'pine', 'mossRock'],
     fill: 1,
     small: ['fern', 'fern', 'fern', 'fern', 'fern', 'grass', 'grass', 'grass', 'pebbles', 'mushroom', 'stump'],
@@ -119,12 +128,37 @@ const COLLIDERS = {
   fox: [0, 0, 0.56],
 };
 
-// 하루의 네 때. skyMix는 테마의 하늘색에 sky를 얼마나 섞을지를 뜻한다.
+// 하루의 네 때.
+//   sky, skyMix   지평선의 색. 테마의 하늘색에 sky를 skyMix만큼 섞는다
+//   top, topMix   높은 하늘의 색. 같은 방식으로 섞는다
+//   disk          해나 달, 그 둘레 빛무리의 색
+//   hills         먼 산에 입히는 빛깔
+//   stars         별이 보이는 정도
 const DAY_PHASES = [
-  { name: '아침', sky: '#ffe0c2', skyMix: 0.5, light: '#fff3e4', lightPower: 1.84, sun: '#ffe3c0', sunPower: 1.52, line: '#ffffff' },
-  { name: '낮', sky: '#ffffff', skyMix: 0, light: '#ffffff', lightPower: 1.93, sun: '#ffffff', sunPower: 1.6, line: '#ffffff' },
-  { name: '노을', sky: '#f0926c', skyMix: 0.65, light: '#ffdcc6', lightPower: 1.63, sun: '#ffab76', sunPower: 1.6, line: '#f3dccf' },
-  { name: '밤', sky: '#3f4d78', skyMix: 0.8, light: '#ccd6f6', lightPower: 1.69, sun: '#a3b4ea', sunPower: 0.65, line: '#a3abc8' },
+  {
+    name: '아침',
+    sky: '#ffe0c2', skyMix: 0.5,
+    top: '#9cc9ea', topMix: 0.8, disk: '#ffe2a6', hills: '#fff0e2', stars: 0,
+    light: '#fff3e4', lightPower: 1.84, sun: '#ffe3c0', sunPower: 1.52, line: '#ffffff',
+  },
+  {
+    name: '낮',
+    sky: '#ffffff', skyMix: 0,
+    top: '#6db4e4', topMix: 0.85, disk: '#fff6d2', hills: '#ffffff', stars: 0,
+    light: '#ffffff', lightPower: 1.93, sun: '#ffffff', sunPower: 1.6, line: '#ffffff',
+  },
+  {
+    name: '노을',
+    sky: '#f0926c', skyMix: 0.65,
+    top: '#7a6fb0', topMix: 0.85, disk: '#ffb469', hills: '#d99a92', stars: 0,
+    light: '#ffdcc6', lightPower: 1.63, sun: '#ffab76', sunPower: 1.6, line: '#f3dccf',
+  },
+  {
+    name: '밤',
+    sky: '#3f4d78', skyMix: 0.8,
+    top: '#141c46', topMix: 0.94, disk: '#fbf3d6', hills: '#4b5a94', stars: 1,
+    light: '#ccd6f6', lightPower: 1.69, sun: '#a3b4ea', sunPower: 0.65, line: '#a3abc8',
+  },
 ];
 
 // 키보드의 물리적 위치(code)를 쓰므로 한글 입력 상태에서도 동작한다
@@ -141,7 +175,7 @@ async function start() {
   const canvas = document.querySelector('#scene');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(45, 1, 1, 100);
+  const camera = new THREE.PerspectiveCamera(CAMERA_FOV, 1, 1, 100);
 
   // 왼쪽에서 비스듬히 드는 빛으로 종이 면마다 명암을 주고, 실제 모양대로 그림자를 드리운다.
   // 밝기와 색은 createSky()가 하루의 때에 맞춰 매 프레임 정한다.
@@ -168,7 +202,9 @@ async function start() {
   const ground = createGround(THREE, { reducedMotion, grain, soil, atmosphere });
   scene.add(ground.group);
   const { lineMaterial } = ground;
-  const sky = createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMaterial });
+  const backdrop = createBackdrop(THREE, grain);
+  scene.add(backdrop.mesh);
+  const sky = createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMaterial, backdrop });
   const sunbeams = createSunbeams(THREE, atmosphere);
   scene.add(sunbeams.beams);
   const { player, body } = createPlayer(THREE);
@@ -224,6 +260,7 @@ async function start() {
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     sunShadow.fit(camera);
+    backdrop.fit(camera);
   }
   window.addEventListener('resize', resize);
   resize();
@@ -283,13 +320,14 @@ async function start() {
 
     cameraFocus.lerp(player.position, smoothing(5, delta));
     camera.position.copy(cameraFocus).add(cameraOffset);
-    camera.lookAt(cameraFocus.x, 0.6, cameraFocus.z);
+    camera.lookAt(cameraFocus.x, CAMERA_LOOK, cameraFocus.z);
     camera.updateMatrixWorld();
     atmosphere.playerView.value
       .set(player.position.x, 0.5, player.position.z)
       .applyMatrix4(camera.matrixWorldInverse);
     sunShadow.follow(player.position.x, player.position.z);
     sunbeams.update(player.position);
+    backdrop.follow(player.position.x);
     ground.draw(camera, player.position.z);
 
     renderer.render(scene, camera);
@@ -445,12 +483,23 @@ function createGroundMaterial(THREE, soil, atmosphere) {
     shader.vertexShader = `
       attribute vec4 hinge;
       varying vec2 spot;
+      varying vec4 sheet;
       ${shader.vertexShader}`.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
       spot = hinge.xy + vec2(
         position.x * hinge.z + position.z * hinge.w,
         position.z * hinge.z - position.x * hinge.w
+      );
+      // 접힌 종이의 윗선을 오리는 데 쓰는 값:
+      // 접는 선에서 떨어진 비율, 서 있는 정도(0 = 누움, 1 = 수직), 접는 선을 따라 잰 위치, 줄 번호
+      vec2 foot = hinge.xy + vec2(position.x * hinge.z, -position.x * hinge.w);
+      vec2 axis = abs(hinge.zw);
+      sheet = vec4(
+        -position.z / ${PANEL_SIZE.toFixed(1)},
+        -instanceMatrix[2].y / length(instanceMatrix[2].xyz),
+        dot(foot, axis),
+        dot(foot, axis.yx) / ${PANEL_SIZE.toFixed(1)}
       );`,
     );
     shader.fragmentShader = `
@@ -462,10 +511,27 @@ function createGroundMaterial(THREE, soil, atmosphere) {
       uniform float sunbeam;
       uniform float sway;
       varying vec2 spot;
+      varying vec4 sheet;
       ${PATH_GLSL}
       ${shader.fragmentShader}`.replace(
+      '#include <fog_fragment>',
+      `
+      // 서 있는 종이는 뒤로 갈수록 하늘색에 더 잠기게 해, 벽이 아니라 겹겹의 언덕으로 보이게 한다
+      float sunk = sheet.y * (0.2 + 0.5 * smoothstep(17.0, 34.0, vFogDepth));
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, sunk);
+      #include <fog_fragment>`,
+    ).replace(
       '#include <map_fragment>',
       `
+      // 접혀 서 있는 종이는 언덕 모양으로 오려 높이를 다르게 하고, 눕기 시작하면 온전한 네모로 돌아간다.
+      // 이웃 칸과 같은 곡선을 나눠 쓰므로 언덕선이 칸 사이에서 끊기지 않는다.
+      float standing = smoothstep(0.25, 0.9, sheet.y);
+      float hill = 0.46
+        + 0.2 * sin(sheet.z * 0.42 + sheet.w * 2.3)
+        + 0.07 * sin(sheet.z * 0.95 + sheet.w * 4.1);
+      float rim = mix(1.01, hill, standing);
+      if (sheet.x > rim) discard;
+
       // 크기가 다른 얼룩을 겹쳐, 같은 무늬가 되풀이되는 것이 보이지 않게 한다
       float broad = texture2D(soil, spot * 0.061).g * 0.6 + texture2D(soil, spot.yx * 0.023 + 0.37).g * 0.4;
       vec3 close = texture2D(soil, spot * 0.31).rgb;
@@ -498,6 +564,8 @@ function createGroundMaterial(THREE, soil, atmosphere) {
       // 나뭇잎 사이로 떨어진 햇살 조각
       float leaves = texture2D(soil, spot * 0.115 + vec2(sway, sway * 0.6)).g;
       land *= 1.0 + smoothstep(0.52, 0.68, leaves) * forest * sunbeam * 0.45;
+      // 오려 낸 가장자리에 드러나는 밝은 종이 단면
+      land = mix(land, vec3(1.0, 0.98, 0.93), standing * 0.55 * smoothstep(rim - 0.035, rim - 0.015, sheet.x));
       diffuseColor.rgb *= land;`,
     );
   };
@@ -524,13 +592,14 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
     .rotateX(-Math.PI / 2)
     .translate(0, 0, -PANEL_SIZE / 2);
   const largestArea = (CELLS_AHEAD * 2 + 1) ** 2;
-  const hinges = new THREE.InstancedBufferAttribute(new Float32Array(largestArea * 4), 4);
+  const mostPanels = largestArea * 2; // 접혀 사라지는 칸까지 한꺼번에 보여도 넘치지 않을 개수
+  const hinges = new THREE.InstancedBufferAttribute(new Float32Array(mostPanels * 4), 4);
   hinges.setUsage(THREE.DynamicDrawUsage);
   panel.setAttribute('hinge', hinges);
   const land = new THREE.InstancedMesh(
     panel,
     createGroundMaterial(THREE, soil, atmosphere),
-    largestArea,
+    mostPanels,
   );
   land.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   land.frustumCulled = false;
@@ -1623,10 +1692,10 @@ function createSunbeams(THREE, atmosphere) {
   const height = 8;
   const count = 9;
   const area = 20; // 빛줄기를 두는 네모난 범위의 한 변
-  // 가운데가 밝고 가장자리와 아래로 갈수록 사라지는 띠. 해가 있는 왼쪽 위로 기울어 있다.
+  // 가운데가 밝고 가장자리와 위아래 끝으로 갈수록 사라지는 띠. 해가 있는 왼쪽 위로 기울어 있다.
   const positions = [];
   const colors = [];
-  for (const [y, glow] of [[0, 0], [0.45, 0.6], [1, 1]]) {
+  for (const [y, glow] of [[0, 0], [0.35, 0.7], [0.65, 0.8], [1, 0]]) {
     for (const x of [-0.6, 0, 0.6]) {
       positions.push(x - y * height * 0.92, y * height, y * height * 0.38);
       const value = x === 0 ? glow : 0;
@@ -1636,7 +1705,7 @@ function createSunbeams(THREE, atmosphere) {
   const strip = new THREE.BufferGeometry();
   strip.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   strip.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  strip.setIndex([0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4, 3, 4, 6, 4, 7, 6, 4, 5, 7, 5, 8, 7]);
+  strip.setIndex([0, 3, 6].flatMap((i) => [i, i + 1, i + 3, i + 1, i + 4, i + 3, i + 1, i + 2, i + 4, i + 2, i + 5, i + 4]));
   const beams = new THREE.InstancedMesh(
     strip,
     new THREE.MeshBasicMaterial({
@@ -1667,7 +1736,7 @@ function createSunbeams(THREE, atmosphere) {
       const width = 0.5 + cellRandom(i, 3, 60) * 1.1;
       matrix.makeScale(width, 1, 1).setPosition(player.x + dx, 0, player.z + dz - 4);
       beams.setMatrixAt(i, matrix);
-      beams.setColorAt(i, shade.setScalar(Math.min(Math.max(near, 0) * 2, 1) * power * 0.2));
+      beams.setColorAt(i, shade.setScalar(Math.min(Math.max(near, 0) * 2, 1) * power * 0.16));
     }
     beams.instanceMatrix.needsUpdate = true;
     beams.instanceColor.needsUpdate = true;
@@ -1744,8 +1813,170 @@ function createSunShadow(THREE, sun) {
   return { fit, follow };
 }
 
+// 하늘 배경: 색이 번지는 하늘, 해·달·별, 종이를 오려 겹친 먼 산을 한 번에 그린다.
+//
+// 카메라를 둘러싼 상자의 안쪽 면에 보는 방향(좌우각·높이각)으로 색을 계산한다.
+// 카메라는 늘 같은 쪽을 보므로 하늘은 지평선 위 10도쯤만 보인다. 그래서 색의 번짐과
+// 해·달이 지나는 길도 실제 하늘보다 낮게 눌러 그 안에 담는다.
+// 햇빛은 왼쪽에서 들기 때문에(그림자가 오른쪽으로 진다) 해와 달도 화면 왼쪽에 둔다.
+function createBackdrop(THREE, grain) {
+  const color = () => ({ value: new THREE.Color() });
+  const uniforms = {
+    grain: { value: grain },
+    horizon: color(),
+    top: color(),
+    disk: color(),
+    hills: color(),
+    land: color(),
+    ridge: { value: new THREE.Vector2(THEMES[0].hills.round, THEMES[0].hills.snow) },
+    sunSpot: { value: new THREE.Vector2(0, -20) }, // 해의 좌우각과 높이각(도)
+    moonSpot: { value: new THREE.Vector2(0, -20) },
+    stars: { value: 0 },
+    twinkle: { value: 0 },
+    walked: { value: 0 }, // 옆으로 걸은 거리. 가까운 산일수록 많이 밀린다
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    vertexShader: `
+      varying vec3 toward;
+      void main() {
+        toward = position;
+        vec4 spot = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
+        gl_Position = vec4(spot.xy, spot.w * 0.999999, spot.w); // 언제나 가장 먼 곳에 그린다
+      }`,
+    fragmentShader: `
+      uniform sampler2D grain;
+      uniform vec3 horizon;
+      uniform vec3 top;
+      uniform vec3 disk;
+      uniform vec3 hills;
+      uniform vec3 land;
+      uniform vec2 ridge;
+      uniform vec2 sunSpot;
+      uniform vec2 moonSpot;
+      uniform float stars;
+      uniform float twinkle;
+      uniform float walked;
+      varying vec3 toward;
+
+      // 계산 오차가 조금 있어도 값이 튀지 않는 무작위 수. 튀면 능선이 계단처럼 끊긴다.
+      float chance(float n) {
+        n = fract(n * 0.1031);
+        n *= n + 33.33;
+        return fract(n * (n + n));
+      }
+      float chance2(vec2 n) { return chance(n.x + n.y * 57.0); }
+
+      // 능선의 높낮이(0~1). 꼭짓점을 곧게 이으면 접은 종이처럼 뾰족하고, 둥글게 이으면 언덕이 된다.
+      float bumps(float x, float seed) {
+        float i = floor(x);
+        float f = x - i;
+        f = mix(f, f * f * (3.0 - 2.0 * f), ridge.x);
+        return mix(chance(i + seed), chance(i + 1.0 + seed), f);
+      }
+
+      void main() {
+        vec3 ray = normalize(toward);
+        vec2 at = degrees(vec2(atan(ray.x, -ray.z), asin(ray.y)));
+        float pixel = fwidth(at.y); // 화면의 점 하나가 차지하는 각도. 가장자리를 매끈하게 하는 데 쓴다
+
+        vec3 color = mix(horizon, top, smoothstep(0.5, 12.0, at.y));
+
+        // 별: 하늘을 칸으로 나눠 몇 칸에만 하나씩 둔다
+        if (stars > 0.0) {
+          vec2 room = floor(at / 1.15);
+          float pick = chance2(room);
+          vec2 heart = (room + 0.25 + 0.5 * vec2(chance2(room + 7.0), chance2(room + 13.0))) * 1.15;
+          float size = 0.045 + 0.06 * chance2(room + 3.0);
+          float glow = 0.75 + 0.25 * sin(twinkle + pick * 60.0);
+          float star = 1.0 - smoothstep(size - pixel, size + pixel, distance(at, heart));
+          color = mix(color, vec3(1.0, 0.97, 0.86), star * step(0.45, pick) * glow * stars * smoothstep(0.5, 4.0, at.y));
+        }
+
+        // 해: 넓고 옅은 빛무리와 작은 원반을 따로 그린다
+        float fromSun = distance(at, sunSpot);
+        float sunUp = smoothstep(-4.0, 1.0, sunSpot.y);
+        color = mix(color, disk, (0.5 * exp(-fromSun * 0.42) + 0.22 * exp(-fromSun * 0.12)) * sunUp);
+        color = mix(color, mix(disk, vec3(1.0), 0.35), 1.0 - smoothstep(1.15 - pixel, 1.15 + pixel, fromSun));
+
+        // 달: 둥근 종이에서 조금 비껴 난 원을 오려 낸 초승달
+        float fromMoon = distance(at, moonSpot);
+        float moonUp = smoothstep(-4.0, 1.0, moonSpot.y);
+        color = mix(color, disk, 0.3 * exp(-fromMoon * 0.6) * moonUp);
+        float moon = (1.0 - smoothstep(1.05 - pixel, 1.05 + pixel, fromMoon))
+          * smoothstep(0.92 - pixel, 0.92 + pixel, distance(at, moonSpot + vec2(0.5, 0.28)));
+        color = mix(color, disk, moon);
+
+        // 먼 산 세 겹: 뒤쪽은 지평선색에 가깝고, 앞으로 올수록 낮고 진하다
+        for (int i = 0; i < 3; i++) {
+          float near = float(i);
+          float foot = 1.0 - near * 1.9; // 이 산의 가장 낮은 능선
+          float rise = 5.2 - near * 0.9; // 가장 높은 봉우리까지의 높이
+          // 앞산에 완전히 가려지는 아래쪽과 봉우리보다 한참 위쪽은 계산하지 않는다
+          if (at.y > foot + rise + 1.5 || (i < 2 && at.y < foot - 2.2)) continue;
+          float x = at.x + walked * (0.04 + 0.07 * near) + near * 41.0;
+          float high = bumps(x / (5.6 - near * 0.7), near * 17.0) * 0.78 + bumps(x / 1.9, near * 31.0 + 5.0) * 0.22;
+          float peak = foot + high * rise;
+          float above = at.y - peak;
+
+          // 앞 종이가 뒤 종이에 드리우는 옅은 그림자
+          color *= 1.0 - 0.13 * exp(-max(above, 0.0) * 2.6);
+          vec3 sheet = mix(horizon, hills, 0.3 + 0.2 * near);
+          // 높은 봉우리에만 눈을 얹고, 눈 아래 끝은 지그재그로 오린다
+          float snowLine = (high - 0.4) * 3.2 + (bumps(x * 1.6, 3.0) - 0.5) * 0.8;
+          float snow = ridge.y * (1.0 - smoothstep(snowLine - pixel, snowLine + pixel, -above));
+          sheet = mix(sheet, mix(horizon, vec3(1.0), 0.6), snow * 0.75);
+          // 산자락은 지평선의 안개에 잠긴다
+          sheet = mix(sheet, horizon, 0.6 * smoothstep(1.5, -4.0, at.y));
+          // 오려 낸 가장자리의 밝은 단면
+          sheet = mix(sheet, mix(horizon, vec3(1.0), 0.5), 0.5 * smoothstep(-0.14, -0.06, above));
+          color = mix(color, sheet, 1.0 - smoothstep(-pixel, pixel, above));
+        }
+
+        // 종이 언덕 사이로 비치는 아래쪽은 하늘이 아니라 안개 낀 먼 땅으로 채운다
+        color = mix(color, mix(horizon, land, 0.6), smoothstep(-1.5, -7.0, at.y));
+
+        color *= 0.97 + 0.03 * texture2D(grain, at * 0.09).r;
+        gl_FragColor = vec4(color, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), material);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 1; // 땅과 소품을 다 그린 뒤, 빈 곳만 채운다
+
+  // 폰처럼 좁은 화면에서도 해와 달이 들어오도록, 자리를 화면 폭에 대한 비율로 정한다
+  let halfWidth = 0.5;
+  function fit(camera) {
+    halfWidth = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
+  }
+  function follow(x) {
+    uniforms.walked.value = x;
+  }
+
+  // 뜨는 때부터 지는 때까지 왼쪽에서 가운데 쪽으로 둥글게 지나간다. 그 밖의 때에는 산 아래에 숨는다.
+  function place(spot, time, from, to) {
+    const passed = (((time - from) % 1) + 1) % 1 / (to - from);
+    if (passed >= 1) {
+      spot.y = -20;
+      return;
+    }
+    spot.x = THREE.MathUtils.radToDeg(Math.atan(halfWidth * (-0.66 + passed * 0.42)));
+    spot.y = -2 + 9.4 * Math.sin(passed * Math.PI) ** 0.6;
+  }
+  function setTime(time) {
+    place(uniforms.sunSpot.value, time, SUN_RISE, SUN_SET);
+    place(uniforms.moonSpot.value, time, SUN_SET, 1 + SUN_RISE);
+  }
+
+  return { mesh, uniforms, fit, follow, setTime };
+}
+
 // 하늘과 빛: 하루의 때와 지금 서 있는 칸의 테마에 맞춰 색을 부드럽게 바꾼다
-function createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMaterial }) {
+function createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMaterial, backdrop }) {
   const skies = Array.from({ length: THEMES.length * THEME_STEPS }, (_, step) =>
     mixThemeSky(THREE, step),
   );
@@ -1755,7 +1986,13 @@ function createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMa
     light: new THREE.Color(phase.light),
     sun: new THREE.Color(phase.sun),
     line: new THREE.Color(phase.line),
+    top: new THREE.Color(phase.top),
+    disk: new THREE.Color(phase.disk),
+    hills: new THREE.Color(phase.hills),
   }));
+  const hillColors = THEMES.map((theme) => new THREE.Color(theme.hills.color));
+  const landColors = THEMES.map((theme) => new THREE.Color(theme.soil[1]));
+  const { uniforms } = backdrop;
 
   scene.background = skies[0].clone();
   // 서 있는 종이가 하늘을 가리므로, 먼 종이에 하늘색이 옅게 스미게 한다
@@ -1766,7 +2003,11 @@ function createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMa
   let forest = 0;
 
   const themeSky = skies[0].clone();
+  const themeHills = hillColors[0].clone();
+  const themeLand = landColors[0].clone();
   const laterSky = new THREE.Color();
+  const wanted = new THREE.Color();
+  const daylightColor = new THREE.Color('#ffffff');
   let time = 0; // 0에서 시작해 1이 되면 하루가 지난다
 
   function update(themeStep, delta) {
@@ -1792,6 +2033,24 @@ function createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMa
     scene.fog.density += (haze - scene.fog.density) * gently;
     const inForest = (theme === FOREST ? 1 - mixed : 0) + (following === FOREST ? mixed : 0);
     forest += (inForest - forest) * gently;
+
+    // 하늘 배경: 지평선색은 안개색과 같게 하고, 높은 하늘과 먼 산은 하루의 때와 테마를 함께 따른다
+    const { hills } = THEMES[theme];
+    const { hills: nextHills } = THEMES[following];
+    themeHills.lerp(wanted.copy(hillColors[theme]).lerp(hillColors[following], mixed), gently);
+    themeLand.lerp(wanted.copy(landColors[theme]).lerp(landColors[following], mixed), gently);
+    uniforms.ridge.value.x += (hills.round + (nextHills.round - hills.round) * mixed - uniforms.ridge.value.x) * gently;
+    uniforms.ridge.value.y += (hills.snow + (nextHills.snow - hills.snow) * mixed - uniforms.ridge.value.y) * gently;
+    uniforms.horizon.value.copy(scene.background);
+    laterSky.copy(themeSky).lerp(later.top, later.topMix);
+    uniforms.top.value.copy(themeSky).lerp(now.top, now.topMix).lerp(laterSky, ratio);
+    uniforms.disk.value.copy(now.disk).lerp(later.disk, ratio);
+    wanted.copy(now.hills).lerp(later.hills, ratio);
+    uniforms.hills.value.copy(themeHills).multiply(wanted);
+    uniforms.land.value.copy(themeLand).multiply(wanted.lerp(daylightColor, 0.5)); // 땅은 밤에도 산만큼 어두워지지 않는다
+    uniforms.stars.value = now.stars + (later.stars - now.stars) * ratio;
+    if (!reducedMotion.matches) uniforms.twinkle.value = time * Math.PI * 2 * 60;
+    backdrop.setTime(time);
 
     light.color.copy(now.light).lerp(later.light, ratio);
     light.intensity = now.lightPower + (later.lightPower - now.lightPower) * ratio;
