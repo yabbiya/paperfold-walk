@@ -25,6 +25,10 @@ const SNOW_DETAIL = 5; // 눈사람의 눈덩이를 얼마나 잘게 나눌지 (
 const ROUND_SIDES = 28; // 둥근 기둥·원뿔의 둘레를 몇 면으로 나눌지
 const SHADOW_PIXELS = 1024; // 그림자 그림의 크기. 폰이 버거우면 512로 낮춘다
 const SHADOW_STRENGTH = 0.85; // 그림자의 진하기 (0 = 없음, 1 = 햇빛이 완전히 가려짐)
+const STAND_TIME = 0.6; // 소품 하나가 누운 채로 있다가 일어서서 자리 잡는 시간(초)
+const SMALL_DELAY = 0.35; // 큰 소품이 일어나기 시작하고 이만큼 뒤에 작은 소품이 일어난다(초)
+const STAND_SPREAD = 0.15; // 같은 크기끼리도 이만큼까지 시차를 둔다(초)
+const STAND_TOTAL = SMALL_DELAY + STAND_SPREAD + STAND_TIME; // 칸 하나의 소품이 모두 서는 시간(초)
 const THEME_CELLS = 10; // 이만큼 걸어가면 다음 테마로 바뀐다
 const BLEND_CELLS = 3; // 바뀌기 직전, 두 테마가 섞이는 칸 수
 const THEME_STEPS = BLEND_CELLS + 1; // 테마 하나가 갖는 색 단계 (본래 색 + 섞인 색)
@@ -37,9 +41,9 @@ const WALK_SPEED = 4; // 1초에 움직이는 거리
 const PLAYER_RADIUS = 0.34; // 부딪힘을 판정할 때 캐릭터를 둥글게 본 반지름
 const SIDESTEP = 0.5; // 정면으로 부딪혔을 때 옆으로 비켜 가는 세기 (0 = 그대로 멈춤)
 const MAX_DRAG = 64; // 이만큼(px) 끌면 최고 속도
-const CAMERA_OFFSET = [0, 5, 8.6]; // 캐릭터 기준 카메라 위치 (좌우, 높이, 뒤쪽)
-const CAMERA_FOV = 48; // 위아래로 보이는 각도
-const CAMERA_LOOK = 2.8; // 카메라가 바라보는 높이. 클수록 하늘이 넓어지고 캐릭터가 화면 아래로 간다
+const CAMERA_OFFSET = [0, 4.22, 8.8]; // 캐릭터 기준 카메라 위치 (좌우, 높이, 뒤쪽). 높이를 낮추면 캐릭터가 화면 위로 간다
+const CAMERA_FOV = 52; // 위아래로 보이는 각도
+const CAMERA_LOOK = 1.75; // 카메라가 바라보는 높이. 클수록 하늘이 넓어지고 캐릭터가 화면 아래로 간다
 const SUN_RISE = -0.12; // 해가 뜨는 때와 지는 때 (하루를 0~1로 본 값, 0 = 아침)
 const SUN_SET = 0.62;
 
@@ -134,29 +138,30 @@ const COLLIDERS = {
 //   disk          해나 달, 그 둘레 빛무리의 색
 //   hills         먼 산에 입히는 빛깔
 //   stars         별이 보이는 정도
+//   shafts        숲에 빛줄기가 보이는 정도
 const DAY_PHASES = [
   {
     name: '아침',
     sky: '#ffe0c2', skyMix: 0.5,
-    top: '#9cc9ea', topMix: 0.8, disk: '#ffe2a6', hills: '#fff0e2', stars: 0,
+    top: '#9cc9ea', topMix: 0.8, disk: '#ffe2a6', hills: '#fff0e2', stars: 0, shafts: 0,
     light: '#fff3e4', lightPower: 1.84, sun: '#ffe3c0', sunPower: 1.52, line: '#ffffff',
   },
   {
     name: '낮',
     sky: '#ffffff', skyMix: 0,
-    top: '#6db4e4', topMix: 0.85, disk: '#fff6d2', hills: '#ffffff', stars: 0,
+    top: '#6db4e4', topMix: 0.85, disk: '#fff6d2', hills: '#ffffff', stars: 0, shafts: 1,
     light: '#ffffff', lightPower: 1.93, sun: '#ffffff', sunPower: 1.6, line: '#ffffff',
   },
   {
     name: '노을',
     sky: '#f0926c', skyMix: 0.65,
-    top: '#7a6fb0', topMix: 0.85, disk: '#ffb469', hills: '#d99a92', stars: 0,
+    top: '#7a6fb0', topMix: 0.85, disk: '#ffb469', hills: '#d99a92', stars: 0, shafts: 0,
     light: '#ffdcc6', lightPower: 1.63, sun: '#ffab76', sunPower: 1.6, line: '#f3dccf',
   },
   {
     name: '밤',
     sky: '#3f4d78', skyMix: 0.8,
-    top: '#141c46', topMix: 0.94, disk: '#fbf3d6', hills: '#4b5a94', stars: 1,
+    top: '#141c46', topMix: 0.94, disk: '#fbf3d6', hills: '#4b5a94', stars: 1, shafts: 0,
     light: '#ccd6f6', lightPower: 1.69, sun: '#a3b4ea', sunPower: 0.65, line: '#a3abc8',
   },
 ];
@@ -195,7 +200,8 @@ async function start() {
   soil.anisotropy = Math.min(2, grain.anisotropy);
   // 바닥·나무·빛줄기가 함께 보는 값
   const atmosphere = {
-    sunbeam: { value: 0 }, // 숲에 햇살이 드는 정도
+    sunbeam: { value: 0 }, // 숲 바닥에 햇살 조각이 드는 정도
+    shafts: 0, // 숲에 빛줄기가 비끼는 정도. 낮에만 0보다 크다
     sway: { value: 0 }, // 햇살 조각의 흔들림
     playerView: { value: new THREE.Vector3() }, // 카메라에서 본 캐릭터의 위치
   };
@@ -576,9 +582,10 @@ function createGroundMaterial(THREE, soil, atmosphere) {
 
 // 종이 지형: 캐릭터를 따라 칸을 미리 만들고, 다가가면 펼치고, 지나가면 접어서 지운다
 //
-// 칸 하나의 상태는 숫자 두 개로 나타낸다.
+// 칸 하나의 상태는 숫자 세 개로 나타낸다.
 //   rise   0 = 바닥 아래에 숨음, 1 = 접힌 채 다 올라옴
 //   unfold 0 = 수직으로 서 있음, 1 = 바닥에 펼쳐져 누움
+//   stand  소품이 일어선 시간(초). 바닥이 다 펴진 뒤에 흐르고, 접을 때는 거꾸로 흐른다
 // 목표만 바꾸면 값이 그쪽으로 움직이므로, 도중에 되돌아 걸어도 튀지 않고 이어진다.
 //
 // 칸과 소품은 위치(행렬)만 갖고 있고, 그리는 일은 종류마다 하나뿐인 모형이 맡는다.
@@ -611,19 +618,22 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
   const cells = new Map(); // 지금 화면에 있는 칸
   const pool = []; // 쉬는 칸. 걷는 중에 새로 만들지 않고 여기서 꺼내 쓴다
 
-  // 소품 하나: local은 칸 한가운데를 기준으로 한 자리, world는 칸의 접힘까지 반영한 자리
+  // 소품 하나: x, z는 칸 한가운데 기준의 자리, shape는 제자리에 선 방향과 크기, world는 화면에 그릴 자세
   const createItem = () => ({
     model: null,
-    local: new THREE.Matrix4(),
+    x: 0,
+    z: 0,
+    delay: 0, // 바닥이 펴진 뒤 일어서기 시작할 때까지의 시간(초)
+    shown: false,
+    shape: new THREE.Matrix4(),
     world: new THREE.Matrix4(),
     tint: new THREE.Color(),
   });
   function createCell() {
     return {
-      column: 0, row: 0, step: 0, opened: false, rise: 0, unfold: 0, delay: 0,
+      column: 0, row: 0, step: 0, opened: false, rise: 0, unfold: 0, stand: 0, delay: 0,
       hingeX: 0, hingeZ: 0, hingeYaw: 0,
       pose: new THREE.Matrix4(), // 종이 면의 자세
-      stage: new THREE.Matrix4(), // 소품이 올라서는 무대의 자세
       items: Array.from({ length: ITEMS_PER_CELL }, createItem),
       itemCount: 0,
       colliders: [], // 땅 위 위치로 적은 충돌 원 [x, z, 반지름]
@@ -674,15 +684,15 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
   const rotation = new THREE.Quaternion();
   const scale = new THREE.Vector3();
   const upward = new THREE.Vector3(0, 1, 0);
-  function addItem(cell, name, x, z, yaw, size, shade) {
+  const origin = new THREE.Vector3();
+  function addItem(cell, name, x, z, yaw, size, shade, delay) {
     if (cell.itemCount === ITEMS_PER_CELL) return;
     const item = cell.items[cell.itemCount++];
     item.model = models[name];
-    item.local.compose(
-      position.set(x, 0, z),
-      rotation.setFromAxisAngle(upward, yaw),
-      scale.setScalar(size),
-    );
+    item.x = x;
+    item.z = z;
+    item.delay = delay;
+    item.shape.compose(origin, rotation.setFromAxisAngle(upward, yaw), scale.setScalar(size));
     // 같은 모형이라도 조금씩 다른 색조를 띠게 한다
     item.tint.setRGB(0.93 + shade * 0.1, 0.95 + shade * 0.05, 0.98 - shade * 0.08);
   }
@@ -721,6 +731,7 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
         animal.baseYaw = (random(6) - 0.5) * 1.6;
         animal.yaw = animal.baseYaw;
         animal.item.model = models[animal.kind];
+        animal.item.delay = SMALL_DELAY + random(salt + 8) * STAND_SPREAD;
         continue;
       }
       if (random(salt + 1) > theme.fill) continue;
@@ -740,7 +751,7 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
       // 충돌 원의 중심이 (x, z)에 오도록 소품을 놓는다
       const shiftX = (offsetX * Math.cos(yaw) + offsetZ * Math.sin(yaw)) * size;
       const shiftZ = (offsetZ * Math.cos(yaw) - offsetX * Math.sin(yaw)) * size;
-      addItem(cell, name, x - shiftX, z - shiftZ, yaw, size, random(salt + 7));
+      addItem(cell, name, x - shiftX, z - shiftZ, yaw, size, random(salt + 7), random(salt + 8) * STAND_SPREAD);
     }
 
     for (let i = 0; i < 8; i++) {
@@ -751,15 +762,51 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
       const z = (random(salt + 2) - 0.5) * (PANEL_SIZE - 0.2);
       if (!offPath(x, z, 0.2)) continue;
       const name = theme.small[Math.floor(random(salt + 3) * theme.small.length)];
-      addItem(cell, name, x, z, random(salt + 4) * Math.PI * 2, 0.75 + random(salt + 5) * 0.5, random(salt + 6));
+      addItem(cell, name, x, z, random(salt + 4) * Math.PI * 2, 0.75 + random(salt + 5) * 0.5, random(salt + 6), SMALL_DELAY + random(salt + 7) * STAND_SPREAD);
     }
+  }
+
+  // 소품이 눕고 선 정도. 0 = 바깥쪽으로 90도 누움, 1 = 똑바로 섬.
+  // 1을 살짝 넘겼다가 되돌아오며 자리 잡아, 종이가 탁 펴지며 통통 튀는 느낌을 낸다.
+  function standing(progress) {
+    const p = progress ** 1.3;
+    return 1 - Math.exp(-6 * p) * Math.cos(p * Math.PI * 2.5);
+  }
+
+  // 소품을 밑동을 축으로 세운다. 누울 때는 접는 선의 반대쪽(캐릭터에게서 먼 쪽)으로 눕는다.
+  // 늘이거나 누르지 않고 돌리기만 한다. 다만 누워 있는 동안에는 책장에 낀 종이처럼 두께가 얇다.
+  const tilt = new THREE.Matrix4();
+  const fallAxis = new THREE.Vector3();
+  function placeItem(cell, item) {
+    const progress = Math.min((cell.stand - item.delay) / STAND_TIME, 1);
+    item.shown = progress > 0;
+    if (!item.shown) return;
+    if (progress === 1) {
+      item.world.copy(item.shape);
+    } else {
+      const outX = -Math.sin(cell.hingeYaw);
+      const outZ = -Math.cos(cell.hingeYaw);
+      const thick = 0.06 + 0.94 * Math.min(progress / 0.45, 1) ** 2;
+      item.world
+        .makeRotationAxis(fallAxis.set(outZ, 0, -outX), (1 - standing(progress)) * (Math.PI / 2))
+        .multiply(tilt.makeScale(1 + (thick - 1) * Math.abs(outX), 1, 1 + (thick - 1) * Math.abs(outZ)))
+        .multiply(item.shape);
+    }
+    item.world.setPosition(centerX(cell.column) + item.x, 0, centerZ(cell.row) + item.z);
   }
 
   // 동물의 상태를 화면에 옮긴다
   function placeAnimal(cell) {
     const { x, z, yaw, item } = cell.animal;
-    item.local.compose(position.set(x, 0, z), rotation.setFromAxisAngle(upward, yaw), scale.setScalar(1));
-    item.world.multiplyMatrices(cell.stage, item.local);
+    item.x = x;
+    item.z = z;
+    item.shape.makeRotationY(yaw);
+    placeItem(cell, item);
+  }
+
+  function placeItems(cell) {
+    for (let i = 0; i < cell.itemCount; i++) placeItem(cell, cell.items[i]);
+    if (cell.animal.kind !== null) placeAnimal(cell);
   }
 
   // 캐릭터를 소품과 동물의 바깥으로 밀어내고, 닿은 면을 따라 미끄러지게 한다.
@@ -830,6 +877,7 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
     cell.opened = false;
     cell.rise = 0;
     cell.unfold = 0;
+    cell.stand = 0;
     cell.delay = cellRandom(column, row) * 1.2; // 한 줄이 동시에 눕지 않고 물결처럼 이어지게 한다
     cell.step = themeStep(column, row);
     placeHinge(cell, x, z);
@@ -839,29 +887,14 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
   }
 
   const euler = new THREE.Euler(0, 0, 0, 'YXZ'); // 접는 선의 방향을 먼저 맞춘 뒤 그 선을 축으로 세운다
-  const stageLocal = new THREE.Matrix4();
-  const easedUnfold = ({ unfold }) => unfold * unfold * (3 - 2 * unfold);
   function applyPose(cell) {
-    const { rise } = cell;
-    const eased = easedUnfold(cell);
+    const { rise, unfold } = cell;
+    const eased = unfold * unfold * (3 - 2 * unfold);
     cell.pose.compose(
       position.set(cell.hingeX, 0, cell.hingeZ),
       rotation.setFromEuler(euler.set((1 - eased) * (Math.PI / 2), cell.hingeYaw, 0)),
       scale.set(1, 1, Math.max(rise * (2 - rise), 0.001)),
     );
-    // 종이가 펼쳐지는 만큼 소품도 납작한 상태에서 일어선다.
-    // 접는 선이 어느 쪽이든 소품은 제자리에 오도록 무대를 되돌려 놓는다.
-    stageLocal.compose(
-      position.set(0, 0, -PANEL_SIZE / 2),
-      rotation.setFromAxisAngle(upward, -cell.hingeYaw),
-      scale.set(1, Math.max(eased, 0.02), 1),
-    );
-    cell.stage.multiplyMatrices(cell.pose, stageLocal);
-    for (let i = 0; i < cell.itemCount; i++) {
-      const item = cell.items[i];
-      item.world.multiplyMatrices(cell.stage, item.local);
-    }
-    if (cell.animal.kind !== null) placeAnimal(cell);
   }
 
   // 걷는 방향. 손가락이 조금 흔들려도 앞뒤 판단이 바뀌지 않도록 천천히 따라간다.
@@ -906,6 +939,7 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
     const still = reducedMotion.matches;
     const riseStep = still ? 1 : delta / RISE_TIME;
     const unfoldStep = still ? 1 : delta / UNFOLD_TIME;
+    const standStep = still ? STAND_TOTAL : delta;
 
     for (const [key, cell] of cells) {
       const c = cell.column - column;
@@ -914,18 +948,22 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
         c >= rangeX.keepFrom && c <= rangeX.keepTo && r >= rangeZ.keepFrom && r <= rangeZ.keepTo;
       if (still || distanceTo(cell, x, z) <= OPEN_DISTANCE - cell.delay) cell.opened = true;
 
-      const { rise, unfold } = cell;
+      const { rise, unfold, stand } = cell;
       if (keep) {
         cell.rise = Math.min(rise + riseStep, 1);
         if (cell.opened && cell.rise === 1) cell.unfold = Math.min(unfold + unfoldStep, 1);
+        if (cell.unfold === 1) cell.stand = Math.min(stand + standStep, STAND_TOTAL);
       } else {
-        // 완전히 누워 있을 때는 접는 선을 바꿔도 티가 나지 않는다
-        if (unfold === 1) placeHinge(cell, x, z);
-        cell.unfold = Math.max(unfold - unfoldStep, 0);
+        // 바닥이 완전히 누워 있고 소품도 다 서 있을 때는 접는 선을 바꿔도 티가 나지 않는다
+        if (unfold === 1 && stand === STAND_TOTAL) placeHinge(cell, x, z);
+        // 소품을 먼저 눕히고, 바닥을 세우고, 아래로 넣는다. 접을 때는 펼칠 때보다 두 배 빠르다.
+        cell.stand = Math.max(stand - standStep * 2, 0);
+        if (cell.stand === 0) cell.unfold = Math.max(unfold - unfoldStep, 0);
         if (cell.unfold === 0) cell.rise = Math.max(rise - riseStep, 0);
       }
       if (cell.rise !== rise || cell.unfold !== unfold) applyPose(cell);
-      if (cell.animal.kind !== null && cell.unfold > 0) lookAtPlayer(cell, x, z, delta);
+      if (cell.stand !== stand) placeItems(cell);
+      if (cell.animal.kind !== null && cell.stand > 0) lookAtPlayer(cell, x, z, delta);
 
       if (!keep && cell.rise === 0) {
         cells.delete(key);
@@ -946,6 +984,7 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
     mesh.count = index + 1;
   }
   function stamp(item, playerZ) {
+    if (!item.shown) return;
     const { meshes, front } = item.model;
     const inFront = front !== null && item.world.elements[14] > playerZ - 1.5;
     if (inFront) write(front, item);
@@ -977,7 +1016,7 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
       cell.pose.toArray(land.instanceMatrix.array, land.count * 16);
       hinges.setXYZW(land.count, cell.hingeX, cell.hingeZ, Math.cos(cell.hingeYaw), Math.sin(cell.hingeYaw));
       land.count += 1;
-      if (easedUnfold(cell) <= 0.02) continue;
+      if (cell.stand === 0) continue;
       for (let i = 0; i < cell.itemCount; i++) stamp(cell.items[i], playerZ);
       if (cell.animal.kind !== null) stamp(cell.animal.item, playerZ);
     }
@@ -999,7 +1038,9 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
     cell.opened = distanceTo(cell, 0, 0) <= OPEN_DISTANCE;
     cell.rise = 1;
     cell.unfold = cell.opened ? 1 : 0;
+    cell.stand = cell.opened ? STAND_TOTAL : 0;
     applyPose(cell);
+    placeItems(cell);
   }
 
   return { group, turnToward, update, collide, warmUp, draw, themeStepAt, lineMaterial: models.rock.meshes[1].material };
@@ -1698,16 +1739,21 @@ function createSunbeams(THREE, atmosphere) {
   const positions = [];
   const colors = [];
   for (const [y, glow] of [[0, 0], [0.35, 0.7], [0.65, 0.8], [1, 0]]) {
-    for (const x of [-0.6, 0, 0.6]) {
+    for (const [x, soft] of [[-1.1, 0], [-0.5, 0.55], [0, 1], [0.5, 0.55], [1.1, 0]]) {
       positions.push(x - y * height * 0.92, y * height, y * height * 0.38);
-      const value = x === 0 ? glow : 0;
+      const value = glow * soft;
       colors.push(value, value, value);
     }
   }
   const strip = new THREE.BufferGeometry();
   strip.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   strip.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  strip.setIndex([0, 3, 6].flatMap((i) => [i, i + 1, i + 3, i + 1, i + 4, i + 3, i + 1, i + 2, i + 4, i + 2, i + 5, i + 4]));
+  strip.setIndex([0, 5, 10].flatMap((row) =>
+    [0, 1, 2, 3].flatMap((column) => {
+      const i = row + column;
+      return [i, i + 1, i + 5, i + 1, i + 6, i + 5];
+    }),
+  ));
   const beams = new THREE.InstancedMesh(
     strip,
     new THREE.MeshBasicMaterial({
@@ -1727,7 +1773,7 @@ function createSunbeams(THREE, atmosphere) {
   const wrap = (value) => value - area * Math.floor(value / area + 0.5);
 
   function update(player) {
-    const power = atmosphere.sunbeam.value;
+    const power = atmosphere.shafts;
     beams.visible = power > 0.01;
     if (!beams.visible) return;
     for (let i = 0; i < count; i++) {
@@ -1738,7 +1784,7 @@ function createSunbeams(THREE, atmosphere) {
       const width = 0.5 + cellRandom(i, 3, 60) * 1.1;
       matrix.makeScale(width, 1, 1).setPosition(player.x + dx, 0, player.z + dz - 4);
       beams.setMatrixAt(i, matrix);
-      beams.setColorAt(i, shade.setScalar(Math.min(Math.max(near, 0) * 2, 1) * power * 0.16));
+      beams.setColorAt(i, shade.setScalar(Math.min(Math.max(near, 0) * 2, 1) * power * 0.01));
     }
     beams.instanceMatrix.needsUpdate = true;
     beams.instanceColor.needsUpdate = true;
@@ -2063,6 +2109,7 @@ function createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMa
     sun.intensity *= 1 + forest * 0.35;
     light.intensity *= 1 - forest * 0.14;
     atmosphere.sunbeam.value = forest * daylight * daylight;
+    atmosphere.shafts = forest * (now.shafts + (later.shafts - now.shafts) * ratio);
     if (!reducedMotion.matches) atmosphere.sway.value = Math.sin(time * Math.PI * 48) * 0.02;
     // 선은 빛을 받지 않으므로 밤에 혼자 밝아 보이지 않게 함께 어둡게 한다
     lineMaterial.color.copy(now.line).lerp(later.line, ratio);
