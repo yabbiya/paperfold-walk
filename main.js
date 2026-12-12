@@ -1,13 +1,13 @@
-// 종이 산책 3단계: 테마·동물·낮밤이 있는, 다가가면 펼쳐지는 종이 지형 걷기
+// 종이 산책 3단계: 테마·동물·낮밤이 있는, 다가가면 펼쳐지는 종이 지형 걷기 (종이 결·그림자 포함)
 
 const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.min.js';
 
 // ── 조절하기 쉬운 값들 ─────────────────────────────
 const COLORS = {
-  fold: '#b3aea4',
   body: '#fffdf6',
   bodyLine: '#8a857c',
   nose: '#d9785f',
+  shadow: '#6b604c',
 };
 const PANEL_SIZE = 4; // 종이 면 한 칸의 크기
 const CELLS_AHEAD = 5; // 걷는 방향 앞쪽으로 미리 만들어 둘 칸 수
@@ -16,7 +16,13 @@ const CELLS_SIDE = 4; // 걷는 방향의 양옆으로 유지할 칸 수
 const OPEN_DISTANCE = 8; // 칸의 가장자리가 이 거리 안에 들어오면 펼친다
 const UNFOLD_TIME = 0.5; // 세워진 칸이 펼쳐져 눕는 시간(초)
 const RISE_TIME = 0.3; // 새 칸이 바닥에서 접힌 채 올라오는 시간(초)
-const SHADES = [1, 0.988, 0.976, 0.964]; // 칸마다 섞어 쓰는 옅은 명암
+const SHADES = [1, 0.985, 0.97, 0.955]; // 칸마다 섞어 쓰는 옅은 명암
+const FOLD_TONE = 0.42; // 칸 가장자리 선의 밝기 (종이색의 몇 배인지, 작을수록 진함)
+const EDGE_TONE = 0.36; // 소품·동물 모서리 선의 밝기 (그 면의 색의 몇 배인지)
+const GRAIN_PIXELS = 256; // 종이 결 그림의 크기
+const GRAIN_SIZE = 2; // 결 그림 한 장이 덮는 거리. 칸 크기를 나눠떨어지게 해야 이음매가 없다
+const GRAIN_FIBERS = 170; // 결 그림 한 장에 그리는 섬유 가닥 수
+const SHADOW_OPACITY = 0.16; // 캐릭터·소품·동물 발밑 그림자의 진하기
 const THEME_CELLS = 20; // 이만큼 걸어가면 다음 테마로 바뀐다
 const BLEND_CELLS = 3; // 바뀌기 직전, 두 테마가 섞이는 칸 수
 const THEME_STEPS = BLEND_CELLS + 1; // 테마 하나가 갖는 색 단계 (본래 색 + 섞인 색)
@@ -69,10 +75,10 @@ const THEMES = [
 
 // 하루의 네 때. skyMix는 테마의 하늘색에 sky를 얼마나 섞을지를 뜻한다.
 const DAY_PHASES = [
-  { name: '아침', sky: '#ffe0c2', skyMix: 0.5, light: '#fff3e4', lightPower: 2.1, sun: '#ffe3c0', sunPower: 1.05, line: '#ffffff' },
-  { name: '낮', sky: '#ffffff', skyMix: 0, light: '#ffffff', lightPower: 2.2, sun: '#ffffff', sunPower: 1.1, line: '#ffffff' },
-  { name: '노을', sky: '#f0926c', skyMix: 0.65, light: '#ffdcc6', lightPower: 1.9, sun: '#ffab76', sunPower: 1.1, line: '#f3dccf' },
-  { name: '밤', sky: '#3f4d78', skyMix: 0.8, light: '#ccd6f6', lightPower: 1.8, sun: '#a3b4ea', sunPower: 0.45, line: '#a3abc8' },
+  { name: '아침', sky: '#ffe0c2', skyMix: 0.5, light: '#fff3e4', lightPower: 1.84, sun: '#ffe3c0', sunPower: 1.52, line: '#ffffff' },
+  { name: '낮', sky: '#ffffff', skyMix: 0, light: '#ffffff', lightPower: 1.93, sun: '#ffffff', sunPower: 1.6, line: '#ffffff' },
+  { name: '노을', sky: '#f0926c', skyMix: 0.65, light: '#ffdcc6', lightPower: 1.63, sun: '#ffab76', sunPower: 1.6, line: '#f3dccf' },
+  { name: '밤', sky: '#3f4d78', skyMix: 0.8, light: '#ccd6f6', lightPower: 1.69, sun: '#a3b4ea', sunPower: 0.65, line: '#a3abc8' },
 ];
 
 // 키보드의 물리적 위치(code)를 쓰므로 한글 입력 상태에서도 동작한다
@@ -91,18 +97,28 @@ async function start() {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(45, 1, 1, 100);
 
-  // 종이 면의 방향 차이만 은은하게 드러나는 빛 (실시간 그림자는 쓰지 않는다)
-  const light = new THREE.HemisphereLight('#ffffff', '#e8dcc4', 2.2);
+  // 왼쪽에서 비스듬히 드는 빛으로 종이 면마다 명암을 준다 (실시간 그림자는 쓰지 않는다).
+  // 밝기와 색은 createSky()가 하루의 때에 맞춰 매 프레임 정한다.
+  const light = new THREE.HemisphereLight('#ffffff', '#e8dcc4');
   scene.add(light);
-  const sun = new THREE.DirectionalLight('#ffffff', 1.1);
-  sun.position.set(-4, 8, 5);
+  const sun = new THREE.DirectionalLight('#ffffff');
+  sun.position.set(-6, 6.5, 2.5);
   scene.add(sun);
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const ground = createGround(THREE, reducedMotion);
+  const grain = createPaperGrain(THREE);
+  // 바닥을 비스듬히 볼 때 결이 뭉개지지 않게 한다
+  grain.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  const shadowMaterial = new THREE.MeshBasicMaterial({
+    color: COLORS.shadow,
+    transparent: true,
+    opacity: SHADOW_OPACITY,
+    depthWrite: false,
+  });
+  const ground = createGround(THREE, reducedMotion, grain, shadowMaterial);
   scene.add(ground.group);
   const sky = createSky(THREE, { scene, light, sun, lineMaterials: ground.lineMaterials });
-  const { player, body } = createPlayer(THREE);
+  const { player, body } = createPlayer(THREE, shadowMaterial);
   scene.add(player);
 
   // ── 키 입력 ──
@@ -215,19 +231,65 @@ function smoothing(rate, delta) {
   return 1 - Math.exp(-rate * delta);
 }
 
+// 한지처럼 잔알갱이와 짧은 섬유가 섞인 결 그림. 하나만 만들어 바닥과 소품이 함께 쓴다.
+// 거의 흰색이라, 곱해지면 종이색은 그대로이고 결만 옅게 남는다.
+function createPaperGrain(THREE) {
+  const size = GRAIN_PIXELS;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext('2d');
+
+  const grain = context.createImageData(size, size);
+  for (let i = 0; i < size * size; i++) {
+    const value = 248 + cellRandom(i % size, Math.floor(i / size), 90) * 7;
+    grain.data.set([value, value, value, 255], i * 4);
+  }
+  context.putImageData(grain, 0, 0);
+
+  context.lineCap = 'round';
+  for (let i = 0; i < GRAIN_FIBERS; i++) {
+    const random = (salt) => cellRandom(i, salt, 91);
+    const angle = random(1) * Math.PI * 2;
+    const length = 8 + random(2) * 26;
+    const bend = (random(3) - 0.5) * 12;
+    const dx = Math.cos(angle) * length;
+    const dy = Math.sin(angle) * length;
+    const fiber = new Path2D();
+    fiber.moveTo(0, 0);
+    fiber.quadraticCurveTo(dx / 2 - Math.sin(angle) * bend, dy / 2 + Math.cos(angle) * bend, dx, dy);
+    context.lineWidth = 0.5 + random(4) * 0.7;
+    const alpha = 0.04 + random(5) * 0.06;
+    context.strokeStyle = i % 2 === 0 ? `rgb(110 95 75 / ${alpha})` : `rgb(255 255 255 / ${alpha * 5})`;
+    // 가장자리를 넘은 가닥이 반대쪽에서 이어지도록 이웃 자리에도 같은 가닥을 그린다
+    for (const shiftX of [-size, 0, size]) {
+      for (const shiftY of [-size, 0, size]) {
+        context.setTransform(1, 0, 0, 1, random(6) * size + shiftX, random(7) * size + shiftY);
+        context.stroke(fiber);
+      }
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
 // 종이 지형: 캐릭터를 따라 칸을 미리 만들고, 다가가면 펼치고, 지나가면 접어서 지운다
 //
 // 칸 하나의 상태는 숫자 두 개로 나타낸다.
 //   rise   0 = 바닥 아래에 숨음, 1 = 접힌 채 다 올라옴
 //   unfold 0 = 수직으로 서 있음, 1 = 바닥에 펼쳐져 누움
 // 목표만 바꾸면 값이 그쪽으로 움직이므로, 도중에 되돌아 걸어도 튀지 않고 이어진다.
-function createGround(THREE, reducedMotion) {
+function createGround(THREE, reducedMotion, grain, shadowMaterial) {
   const group = new THREE.Group();
   // 면을 살짝 뒤로 밀어, 겹쳐 있는 접힌 선이 깜빡이지 않게 한다
   const behindLines = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
 
   // 테마가 섞이는 단계마다 종이색과 점선색을 미리 만들어 둔다
-  const surface = createPanelSurface(THREE);
+  const surfaces = [0, 1, 2, 3].map((quarter) => createPanelSurface(THREE, quarter));
   const looks = [];
   for (let step = 0; step < THEMES.length * THEME_STEPS; step++) {
     const paper = mixThemeColor(THREE, 'paper', step);
@@ -237,25 +299,28 @@ function createGround(THREE, reducedMotion) {
         (shade) =>
           new THREE.MeshLambertMaterial({
             color: paper.clone().multiplyScalar(shade),
+            map: grain,
             side: THREE.DoubleSide,
             ...behindLines,
           }),
       ),
-      lines: [createPanelLines(THREE, -1, dash), createPanelLines(THREE, 1, dash)],
+      lines: [-1, 1].map((slant) =>
+        createPanelLines(THREE, slant, dash, paper.clone().multiplyScalar(FOLD_TONE)),
+      ),
     });
   }
   const foldLine = new THREE.LineBasicMaterial({ vertexColors: true });
 
   // 소품과 동물도 시작할 때 모두 만들어 두고, 걷는 중에는 모양만 갈아 끼운다
   const { decors, animals } = createModels(THREE);
-  const modelPaper = new THREE.MeshLambertMaterial({ vertexColors: true, ...behindLines });
+  const modelPaper = new THREE.MeshLambertMaterial({ vertexColors: true, map: grain, ...behindLines });
   const modelLine = new THREE.LineBasicMaterial({ vertexColors: true });
 
   const cells = new Map(); // 지금 화면에 있는 칸
   const pool = []; // 쉬는 칸. 걷는 중에 새로 만들지 않고 여기서 꺼내 쓴다
 
   function createCell() {
-    const mesh = new THREE.Mesh(surface, looks[0].papers[0]);
+    const mesh = new THREE.Mesh(surfaces[0], looks[0].papers[0]);
     mesh.rotation.order = 'YXZ'; // 접는 선의 방향을 먼저 맞춘 뒤 그 선을 축으로 세운다
     const lines = new THREE.LineSegments(looks[0].lines[0], foldLine);
     mesh.add(lines);
@@ -268,10 +333,12 @@ function createGround(THREE, reducedMotion) {
     mesh.add(stage);
     const decor = new THREE.Mesh(decors[0][0].surface, modelPaper);
     const decorLines = new THREE.LineSegments(decors[0][0].lines, modelLine);
-    decor.add(decorLines);
+    const decorShadow = new THREE.Mesh(decors[0][0].shadow, shadowMaterial);
+    decor.add(decorLines, decorShadow);
     const animalMesh = new THREE.Mesh(animals.fox.surface, modelPaper);
     const animalLines = new THREE.LineSegments(animals.fox.lines, modelLine);
-    animalMesh.add(animalLines);
+    const animalShadow = new THREE.Mesh(animals.fox.shadow, shadowMaterial);
+    animalMesh.add(animalLines, animalShadow);
     stage.add(decor, animalMesh);
 
     // 칸이 많으므로, 실제로 움직인 것만 위치 계산을 다시 한다
@@ -281,7 +348,9 @@ function createGround(THREE, reducedMotion) {
     });
 
     return {
-      mesh, lines, stage, decor, decorLines, animalMesh, animalLines,
+      mesh, lines, stage,
+      decor, decorLines, decorShadow,
+      animalMesh, animalLines, animalShadow,
       column: 0, row: 0, step: 0, opened: false, rise: 0, unfold: 0, delay: 0,
       // 동물의 상태만 따로 둔다. 나중에 움직임을 붙일 때는 이 값만 바꾸면 된다.
       animal: { kind: null, pose: 'standing', x: 0, z: 0, baseYaw: 0, yaw: 0 },
@@ -327,6 +396,9 @@ function createGround(THREE, reducedMotion) {
       centerZ(cell.row) - (outZ * PANEL_SIZE) / 2,
     );
     cell.mesh.rotation.y = Math.atan2(-outX, -outZ);
+    // 칸이 돌아간 만큼 결을 되돌려, 접는 선이 바뀌어도 결은 제자리에 있게 한다
+    const quarter = Math.round(cell.mesh.rotation.y / (Math.PI / 2));
+    cell.mesh.geometry = surfaces[(quarter + 4) % 4];
     // 90° 돌린 칸은 대각선도 같이 돌아가므로 반대 모양을 써서 무늬를 유지한다
     const slant = (cell.column + cell.row) % 2 !== 0;
     cell.lines.geometry = looks[cell.step].lines[slant !== alongX ? 1 : 0];
@@ -347,6 +419,7 @@ function createGround(THREE, reducedMotion) {
     const quarterTurn = Math.floor(random(3) * 4) * (Math.PI / 2);
     cell.decor.geometry = decor.surface;
     cell.decorLines.geometry = decor.lines;
+    cell.decorShadow.geometry = decor.shadow;
     cell.decor.rotation.y = quarterTurn;
     cell.decor.updateMatrix();
 
@@ -366,6 +439,7 @@ function createGround(THREE, reducedMotion) {
     animal.yaw = animal.baseYaw;
     cell.animalMesh.geometry = animals[animal.kind].surface;
     cell.animalLines.geometry = animals[animal.kind].lines;
+    cell.animalShadow.geometry = animals[animal.kind].shadow;
     placeAnimal(cell);
   }
 
@@ -504,14 +578,20 @@ function createGround(THREE, reducedMotion) {
 }
 
 // 칸 하나의 종이 면. 접는 선이 원점에 오고 종이는 -z 쪽으로 뻗는다.
-function createPanelSurface(THREE) {
-  return new THREE.PlaneGeometry(PANEL_SIZE, PANEL_SIZE)
+// quarter는 칸을 90°씩 몇 번 돌려 놓을지로, 돌린 뒤에도 결이 옆 칸과 이어지게 맞춘다.
+function createPanelSurface(THREE, quarter) {
+  const surface = new THREE.PlaneGeometry(PANEL_SIZE, PANEL_SIZE)
     .rotateX(-Math.PI / 2)
     .translate(0, 0, -PANEL_SIZE / 2);
+  const placed = surface.clone().rotateY(quarter * (Math.PI / 2)).attributes.position;
+  for (let i = 0; i < placed.count; i++) {
+    surface.attributes.uv.setXY(i, placed.getX(i) / GRAIN_SIZE, placed.getZ(i) / GRAIN_SIZE);
+  }
+  return surface;
 }
 
 // 칸 테두리와 대각선 점선. 한 번에 그리도록 색까지 함께 담아 둔다.
-function createPanelLines(THREE, slant, dashColor) {
+function createPanelLines(THREE, slant, dashColor, fold) {
   const half = PANEL_SIZE / 2;
   const points = [];
   const colors = [];
@@ -519,7 +599,6 @@ function createPanelLines(THREE, slant, dashColor) {
     points.push(x1, 0, z1 - half, x2, 0, z2 - half);
     colors.push(...color.toArray(), ...color.toArray());
   };
-  const fold = new THREE.Color(COLORS.fold);
   addLine(-half, -half, half, -half, fold);
   addLine(half, -half, half, half, fold);
   addLine(half, half, -half, half, fold);
@@ -679,7 +758,10 @@ function createModels(THREE) {
     const colors = [];
     const linePositions = [];
     const lineColors = [];
+    const uvs = [];
+    const shadows = [];
     for (const { name, matrix } of placedShapes) {
+      const bounds = new THREE.Box3();
       for (const [geometry, color, position, rotation = [0, 0, 0], scale = [1, 1, 1]] of shapes[name]) {
         const placed = new THREE.Matrix4().compose(
           new THREE.Vector3(...position),
@@ -690,8 +772,10 @@ function createModels(THREE) {
           .applyMatrix4(placed)
           .applyMatrix4(matrix);
         part.computeVertexNormals();
+        bounds.union(new THREE.Box3().setFromBufferAttribute(part.attributes.position));
+        addGrainUvs(part, uvs);
         const faceColor = new THREE.Color(color);
-        const lineColor = faceColor.clone().multiplyScalar(0.45);
+        const lineColor = faceColor.clone().multiplyScalar(EDGE_TONE);
         for (const value of part.attributes.position.array) positions.push(value);
         for (const value of part.attributes.normal.array) normals.push(value);
         for (let i = 0; i < part.attributes.position.count; i++) colors.push(...faceColor.toArray());
@@ -699,15 +783,52 @@ function createModels(THREE) {
         for (const value of edges.array) linePositions.push(value);
         for (let i = 0; i < edges.count; i++) lineColors.push(...lineColor.toArray());
       }
+      shadows.push(createShadow(bounds));
     }
     const surface = new THREE.BufferGeometry();
     surface.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     surface.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     surface.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    surface.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     const lines = new THREE.BufferGeometry();
     lines.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
     lines.setAttribute('color', new THREE.Float32BufferAttribute(lineColors, 3));
-    return { surface, lines };
+    return { surface, lines, shadow: joinShadows(shadows) };
+  }
+
+  // 면마다 가장 정면으로 보이는 방향에서 결을 입혀, 결이 늘어나지 않게 한다
+  function addGrainUvs(part, uvs) {
+    const { position, normal } = part.attributes;
+    for (let i = 0; i < position.count; i++) {
+      const x = Math.abs(normal.getX(i));
+      const y = Math.abs(normal.getY(i));
+      const z = Math.abs(normal.getZ(i));
+      const fromSide = x > y && x > z;
+      const fromTop = !fromSide && y > z;
+      uvs.push(
+        (fromSide ? position.getZ(i) : position.getX(i)) / GRAIN_SIZE,
+        (fromTop ? position.getZ(i) : position.getY(i)) / GRAIN_SIZE,
+      );
+    }
+  }
+
+  // 모양이 차지하는 자리보다 조금 넓은 동그라미
+  function createShadow(bounds) {
+    const center = bounds.getCenter(new THREE.Vector3());
+    const size = bounds.getSize(new THREE.Vector3());
+    const radius = ((size.x + size.z) / 4) * 1.15;
+    return new THREE.CircleGeometry(radius, 20)
+      .rotateX(-Math.PI / 2)
+      .translate(center.x, 0.01, center.z)
+      .toNonIndexed();
+  }
+
+  // 한 칸의 그림자들도 하나로 합쳐 한 번에 그린다
+  function joinShadows(circles) {
+    const joined = new THREE.BufferGeometry();
+    const positions = circles.flatMap((circle) => [...circle.attributes.position.array]);
+    joined.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    return joined;
   }
 
   // 테마마다 소품 2~3개짜리 배치를 여러 벌 만든다.
@@ -801,7 +922,7 @@ function cellRandom(column, row, salt = 0) {
 }
 
 // 캐릭터: 종이 상자 몸통 + 앞쪽을 알려 주는 코 + 발밑의 옅은 얼룩
-function createPlayer(THREE) {
+function createPlayer(THREE, shadowMaterial) {
   const player = new THREE.Group();
   const body = new THREE.Group(); // 통통 튈 때 얼룩은 바닥에 남도록 몸만 묶는다
   player.add(body);
@@ -834,12 +955,7 @@ function createPlayer(THREE) {
 
   const shadow = new THREE.Mesh(
     new THREE.CircleGeometry(0.46, 32).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({
-      color: '#6b604c',
-      transparent: true,
-      opacity: 0.16,
-      depthWrite: false,
-    }),
+    shadowMaterial,
   );
   shadow.position.y = 0.01;
   player.add(shadow);
