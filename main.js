@@ -346,7 +346,9 @@ function createPaperGrain(THREE) {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const context = canvas.getContext('2d');
+  // 그림을 그래픽 장치가 아닌 일반 메모리에 둔다.
+  // 그래야 폰이 그래픽 장치를 껐다 켜도 그림이 지워져 소품이 검게 변하지 않는다.
+  const context = canvas.getContext('2d', { willReadFrequently: true });
 
   const grain = context.createImageData(size, size);
   for (let i = 0; i < size * size; i++) {
@@ -393,7 +395,7 @@ function createSoilTexture(THREE) {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const context = canvas.getContext('2d');
+  const context = canvas.getContext('2d', { willReadFrequently: true });
   const image = context.createImageData(size, size);
 
   // 칸마다 정한 값을 부드럽게 이은 무늬. cells번 반복한 뒤 처음으로 돌아온다.
