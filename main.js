@@ -29,6 +29,8 @@ const STAND_TIME = 0.6; // 소품 하나가 누운 채로 있다가 일어서서
 const SMALL_DELAY = 0.35; // 큰 소품이 일어나기 시작하고 이만큼 뒤에 작은 소품이 일어난다(초)
 const STAND_SPREAD = 0.15; // 같은 크기끼리도 이만큼까지 시차를 둔다(초)
 const STAND_TOTAL = SMALL_DELAY + STAND_SPREAD + STAND_TIME; // 칸 하나의 소품이 모두 서는 시간(초)
+const KNIT_PIXELS = 64; // 뜨개 코 그림의 한 변(픽셀)
+const STITCH = 0.075; // 뜨개 코 하나의 크기
 const THEME_CELLS = 10; // 이만큼 걸어가면 다음 테마로 바뀐다
 const BLEND_CELLS = 3; // 바뀌기 직전, 두 테마가 섞이는 칸 수
 const THEME_STEPS = BLEND_CELLS + 1; // 테마 하나가 갖는 색 단계 (본래 색 + 섞인 색)
@@ -78,8 +80,8 @@ const THEMES = [
     fill: 0.56,
     small: ['snowMound'],
     sprinkle: 2,
-    animals: [],
-    animalChance: 0,
+    animals: ['deer'],
+    animalChance: 0.18,
   },
   {
     name: '꽃밭',
@@ -104,7 +106,7 @@ const THEMES = [
     fill: 1,
     small: ['fern', 'fern', 'fern', 'fern', 'fern', 'grass', 'grass', 'grass', 'pebbles', 'mushroom', 'stump'],
     sprinkle: 8,
-    animals: ['bear', 'rabbit'],
+    animals: ['bear', 'rabbit', 'deer'],
     animalChance: 0.3,
   },
 ];
@@ -129,6 +131,7 @@ const COLLIDERS = {
   mossRock: [0, 0, 0.47],
   bear: [0, 0.08, 0.47],
   rabbit: [0, 0, 0.34],
+  deer: [0, 0.03, 0.42],
   fox: [0, 0, 0.56],
 };
 
@@ -388,6 +391,47 @@ function createPaperGrain(THREE) {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
+// 뜨개질한 코 하나를 담은 그림. 이어 붙이면 V자 코가 줄줄이 짜인 무늬가 된다.
+// 밝을수록 볼록하다. 색(골은 어둡게)과 요철에 이 그림 한 장을 함께 쓴다.
+function createKnitTexture(THREE) {
+  const size = KNIT_PIXELS;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  // 종이 결처럼 일반 메모리에 두어, 그래픽 장치가 되살아난 뒤에도 남아 있게 한다
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  const image = context.createImageData(size, size);
+  // 코 하나는 아래로 모이는 실 두 가닥이다. 이웃 코의 실이 넘어오는 것까지 함께 본다.
+  const strand = (x, y, side) => {
+    const cos = Math.cos(side * 0.42);
+    const sin = Math.sin(side * 0.42);
+    const along = (x * sin + y * cos) / 0.66;
+    const across = (x * cos - y * sin) / 0.25;
+    return Math.sqrt(Math.max(1 - along * along - across * across, 0));
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let height = 0;
+      for (const shiftX of [-1, 0, 1]) {
+        for (const shiftY of [-1, 0, 1]) {
+          for (const side of [-1, 1]) {
+            const atX = (x + 0.5) / size + shiftX - 0.5 - side * 0.25;
+            const atY = 0.5 - (y + 0.5) / size + shiftY;
+            height = Math.max(height, strand(atX, atY, side));
+          }
+        }
+      }
+      const value = 255 * (0.42 + 0.58 * height);
+      image.data.set([value, value, value, 255], (y * size + x) * 4);
+    }
+  }
+  context.putImageData(image, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   return texture;
@@ -1086,6 +1130,21 @@ function createModels(THREE, grain, atmosphere) {
   // 양 끝이 둥근 기둥. length는 둥근 끝을 뺀 길이다.
   const pill = (radius, length) =>
     smooth(new THREE.CapsuleGeometry(radius, length, 4, ROUND_SIDES));
+  // 뜨개 무늬를 두를 공과 기둥. knit는 한 바퀴의 코 수와, 높이를 코의 줄 수로 바꾸는 법이다.
+  const knitted = (geometry, radius, rowAt) => {
+    geometry.userData.knit = { around: Math.round((radius * Math.PI * 2) / STITCH), rowAt };
+    return geometry;
+  };
+  const woolBall = (radius) =>
+    knitted(radius < 0.2 ? knob(radius) : orb(radius), radius, (x, y, z) => (Math.atan2(y, Math.hypot(x, z)) * radius) / STITCH);
+  const woolPill = (radius, length) => knitted(pill(radius, length), radius, (x, y) => y / STITCH);
+  // 두 점을 잇는 둥근 막대 (앞에서 본 평면 위에서만)
+  const rod = ([x, y], [toX, toY], radius, color, z) => [
+    pill(radius, Math.hypot(toX - x, toY - y)),
+    color,
+    [(x + toX) / 2, (y + toY) / 2, z],
+    [0, 0, Math.atan2(x - toX, toY - y)],
+  ];
   // 귀·팔·다리처럼 좌우로 하나씩 있는 것 (side는 -1 또는 1)
   const pair = (make) => [-1, 1].flatMap(make);
 
@@ -1182,6 +1241,8 @@ function createModels(THREE, grain, atmosphere) {
     );
   }
   const bark = ['#6f4a33', '#a9744f'];
+  const WOOL = '#e8bb8b';
+  const ANTLER = '#6b564b';
   // trunkHeight는 가장 아래 잎끝이 놓이는 높이, top은 나무 꼭대기의 높이다
   function conifer({ radius, trunkHeight, trunkRadius, top, tiers, petals, leaves, snowy = false }) {
     const step = (top - trunkHeight) / (tiers + 0.35);
@@ -1546,6 +1607,27 @@ function createModels(THREE, grain, atmosphere) {
         [orb(0.1), '#f6f0e6', [side * 0.19, 0.06, 0.12], [0, 0, 0], [0.75, 0.6, 1.5]],
       ]),
     ],
+    // 아기 사슴: 엉덩이를 대고 앉아 앞발은 가운데로 모으고 뒷발은 양옆으로 내민 뜨개 인형
+    deer: [
+      [woolBall(0.3), WOOL, [0, 0.27, -0.07], [0, 0, 0], [1, 0.95, 1.05]],
+      [woolBall(0.36), WOOL, [0, 0.71, 0.05], [0, 0, 0], [1.06, 0.93, 1]],
+      [woolBall(0.22), WOOL, [0, 0.62, 0.22], [0, 0, 0], [1.1, 0.85, 0.95]],
+      [orb(0.07), '#f08f9f', [0, 0.625, 0.42], [0, 0, 0], [1.12, 0.92, 0.9]],
+      [woolBall(0.085), WOOL, [0, 0.25, -0.41]],
+      ...pair((side) => [
+        [orb(0.045), '#1f1a18', [side * 0.185, 0.7, 0.36], [0, 0, 0], [1, 1, 0.7]],
+        [woolBall(0.15), WOOL, [side * 0.48, 0.83, 0], [0, side * -0.25, side * 0.24], [1.3, 0.72, 0.42]],
+        [orb(0.1), '#b08660', [side * 0.49, 0.825, 0.04], [0, side * -0.25, side * 0.24], [1.3, 0.6, 0.4]],
+        [woolPill(0.09, 0.17), WOOL, [side * 0.105, 0.17, 0.22], [-0.3, 0, 0]],
+        [woolBall(0.17), WOOL, [side * 0.22, 0.18, -0.04], [0, 0, 0], [0.9, 1, 1.15]],
+        [woolPill(0.095, 0.24), WOOL, [side * 0.29, 0.095, 0.13], [Math.PI / 2, 0, side * -0.32]],
+        // 세 갈래 뿔
+        rod([side * 0.18, 0.96], [side * 0.27, 1.15], 0.062, ANTLER, 0),
+        rod([side * 0.27, 1.15], [side * 0.385, 1.31], 0.06, ANTLER, 0),
+        rod([side * 0.27, 1.15], [side * 0.235, 1.3], 0.052, ANTLER, 0),
+        rod([side * 0.28, 1.15], [side * 0.42, 1.155], 0.048, ANTLER, 0),
+      ]),
+    ],
     // 사막여우: 네 다리로 선 자세
     fox: [
       [pill(0.19, 0.34), '#e5ab6b', [0, 0.42, -0.08], [Math.PI / 2, 0, 0]],
@@ -1570,7 +1652,7 @@ function createModels(THREE, grain, atmosphere) {
   };
 
   // ── 도형들을 면 하나(와 선 하나)로 합친다 ──
-  function merge(parts) {
+  function merge(parts, woolly) {
     const positions = [];
     const normals = [];
     const colors = [];
@@ -1578,7 +1660,9 @@ function createModels(THREE, grain, atmosphere) {
     const linePositions = [];
     const lineColors = [];
     for (const [geometry, color, position = [0, 0, 0], rotation = [0, 0, 0], scale = [1, 1, 1]] of parts) {
-      const part = (geometry.index ? geometry.toNonIndexed() : geometry.clone()).applyMatrix4(
+      const part = geometry.index ? geometry.toNonIndexed() : geometry.clone();
+      if (woolly) addKnitUvs(part, geometry.userData.knit, uvs);
+      part.applyMatrix4(
         new THREE.Matrix4().compose(
           new Vector3(...position),
           new THREE.Quaternion().setFromEuler(new THREE.Euler(...rotation)),
@@ -1586,7 +1670,7 @@ function createModels(THREE, grain, atmosphere) {
         ),
       );
       if (!geometry.userData.smooth) part.computeVertexNormals();
-      addGrainUvs(part, uvs);
+      if (!woolly) addGrainUvs(part, uvs);
       for (const value of part.attributes.position.array) positions.push(value);
       for (const value of part.attributes.normal.array) normals.push(value);
       if (part.attributes.color) {
@@ -1639,6 +1723,31 @@ function createModels(THREE, grain, atmosphere) {
     };
   }
 
+  // 뜨개 무늬를 도형 둘레로 감는다. 무늬가 없는 부분(눈, 코, 뿔)은 실의 가장 볼록한 한 점만 써서 매끈하게 둔다.
+  function addKnitUvs(part, knit, uvs) {
+    const { position } = part.attributes;
+    for (let first = 0; first < position.count; first += 3) {
+      const corners = [first, first + 1, first + 2].map((i) => {
+        if (!knit) return [0.25, 0.5];
+        const [x, y, z] = [position.getX(i), position.getY(i), position.getZ(i)];
+        // 꼭대기와 바닥 점은 방향이 없으므로 나머지 두 꼭짓점의 가운데에 맞춘다
+        const turn = Math.hypot(x, z) < 1e-4 ? null : Math.atan2(x, z) / (Math.PI * 2);
+        return [turn, knit.rowAt(x, y, z)];
+      });
+      if (knit) {
+        // 한 바퀴가 이어지는 자리에서 무늬가 거꾸로 감기지 않게 한다
+        const base = corners.find(([turn]) => turn !== null)[0];
+        for (const corner of corners) {
+          if (corner[0] !== null) corner[0] -= Math.round(corner[0] - base);
+        }
+        const known = corners.filter(([turn]) => turn !== null);
+        const middle = known.reduce((sum, [turn]) => sum + turn, 0) / known.length;
+        for (const corner of corners) corner[0] = (corner[0] ?? middle) * knit.around;
+      }
+      for (const corner of corners) uvs.push(...corner);
+    }
+  }
+
   // 면마다 가장 정면으로 보이는 방향에서 결을 입혀, 결이 늘어나지 않게 한다
   function addGrainUvs(part, uvs) {
     const { position, normal } = part.attributes;
@@ -1659,7 +1768,7 @@ function createModels(THREE, grain, atmosphere) {
     }
   }
 
-  // ── 재질 3개를 모든 모형이 나눠 쓴다 ──
+  // ── 재질 4개를 모든 모형이 나눠 쓴다 ──
   const paperLook = {
     vertexColors: true,
     map: grain,
@@ -1670,6 +1779,12 @@ function createModels(THREE, grain, atmosphere) {
   };
   const paper = new THREE.MeshLambertMaterial(paperLook);
   const line = new THREE.LineBasicMaterial({ vertexColors: true });
+  // 뜨개 인형용: 그림 한 장으로 골을 어둡게 하고 실을 볼록해 보이게 한다
+  const stitches = createKnitTexture(THREE);
+  stitches.anisotropy = grain.anisotropy;
+  const wool = new THREE.MeshLambertMaterial({
+    vertexColors: true, map: stitches, bumpMap: stitches, bumpScale: 1.5,
+  });
   // 키 큰 나무용: 캐릭터를 가리거나 카메라에 바짝 붙은 부분은 성기게 비워 뒤가 보이게 한다
   const seeThrough = new THREE.MeshLambertMaterial(paperLook);
   seeThrough.onBeforeCompile = (shader) => {
@@ -1694,9 +1809,10 @@ function createModels(THREE, grain, atmosphere) {
   const tall = new Set(['cedar', 'pine', 'snowPine']);
   const tiny = new Set(['grass', 'pebbles']); // 그림자가 거의 보이지 않는 것
   const crowded = new Set(['grass', 'fern', 'daisy', 'tulip', 'pebbles', 'cedar', 'pine']);
+  const woollen = new Set(['deer']);
   const models = {};
   for (const [name, parts] of Object.entries(shapes)) {
-    const { surface, lines } = merge(parts);
+    const { surface, lines } = merge(parts, woollen.has(name));
     const capacity = crowded.has(name) ? 320 : 120; // 한 화면에 그릴 수 있는 최대 개수
     const instanced = (geometry, material) => {
       const mesh = new THREE.InstancedMesh(geometry, material, capacity);
@@ -1706,7 +1822,7 @@ function createModels(THREE, grain, atmosphere) {
       mesh.frustumCulled = false; // 보이는 것만 골라 담으므로(draw 참고) 여기서는 따로 거르지 않는다
       return mesh;
     };
-    const body = instanced(surface, paper);
+    const body = instanced(surface, woollen.has(name) ? wool : paper);
     body.castShadow = !tiny.has(name);
     body.receiveShadow = true;
     const meshes = [body];
