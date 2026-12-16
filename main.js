@@ -4,9 +4,10 @@ const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module
 
 // ── 조절하기 쉬운 값들 ─────────────────────────────
 const COLORS = {
-  body: '#fffdf6',
-  bodyLine: '#8a857c',
-  nose: '#d9785f',
+  fox: '#d96b34', // 주인공 여우의 주황 종이
+  foxCream: '#f2eae0',
+  foxPaw: '#4a3024',
+  foxInk: '#1d1a19', // 눈과 코
   path: '#a9604a', // 붉은 화산송이 흙길
   pathDark: '#7f4534',
 };
@@ -31,6 +32,9 @@ const STAND_SPREAD = 0.15; // 같은 크기끼리도 이만큼까지 시차를 �
 const STAND_TOTAL = SMALL_DELAY + STAND_SPREAD + STAND_TIME; // 칸 하나의 소품이 모두 서는 시간(초)
 const KNIT_PIXELS = 64; // 뜨개 코 그림의 한 변(픽셀)
 const STITCH = 0.075; // 뜨개 코 하나의 크기
+const SNOW_AMOUNT = 35; // 눈이 빽빽한 정도 (폰 화면에서는 이 값의 12배쯤 되는 눈송이가 떠 있다). 버거우면 줄인다
+const SNOW_SPEED = 0.85; // 눈송이가 1초에 떨어지는 거리
+const SNOW_SIZE = 0.036; // 눈송이의 평균 반지름
 const THEME_CELLS = 10; // 이만큼 걸어가면 다음 테마로 바뀐다
 const BLEND_CELLS = 3; // 바뀌기 직전, 두 테마가 섞이는 칸 수
 const THEME_STEPS = BLEND_CELLS + 1; // 테마 하나가 갖는 색 단계 (본래 색 + 섞인 색)
@@ -110,6 +114,7 @@ const THEMES = [
     animalChance: 0.3,
   },
 ];
+const SNOWFIELD = 1; // 눈이 내리는 테마의 번호
 const FOREST = 3; // 오솔길과 햇살이 있는 테마의 번호
 
 const FLAT_SHAPES = new Set(['saguaro', 'prickly', 'snowman']);
@@ -205,6 +210,8 @@ async function start() {
   const atmosphere = {
     sunbeam: { value: 0 }, // 숲 바닥에 햇살 조각이 드는 정도
     shafts: 0, // 숲에 빛줄기가 비끼는 정도. 낮에만 0보다 크다
+    snowing: { value: 0 }, // 눈이 내리는 정도
+    snowTint: { value: new THREE.Color() }, // 하루의 때에 맞춘 눈송이의 색
     sway: { value: 0 }, // 햇살 조각의 흔들림
     playerView: { value: new THREE.Vector3() }, // 카메라에서 본 캐릭터의 위치
   };
@@ -216,7 +223,9 @@ async function start() {
   const sky = createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMaterial, backdrop });
   const sunbeams = createSunbeams(THREE, atmosphere);
   scene.add(sunbeams.beams);
-  const { player, body } = createPlayer(THREE);
+  const snowfall = createSnowfall(THREE, { scene, atmosphere, backdrop, reducedMotion });
+  scene.add(snowfall.flakes);
+  const { player, update: movePlayer } = createPlayer(THREE, { grain, reducedMotion });
   scene.add(player);
 
   // ── 키 입력 ──
@@ -270,6 +279,7 @@ async function start() {
     camera.updateProjectionMatrix();
     sunShadow.fit(camera);
     backdrop.fit(camera);
+    snowfall.fit(camera);
   }
   window.addEventListener('resize', resize);
   resize();
@@ -278,6 +288,7 @@ async function start() {
   // 바로 뒤에 첫 화면을 다시 그리므로 이 그림은 보이지 않는다.
   ground.warmUp();
   sunbeams.beams.visible = true;
+  snowfall.flakes.visible = true;
   renderer.render(scene, camera);
   ground.draw(camera, player.position.z);
   renderer.render(scene, camera);
@@ -287,7 +298,6 @@ async function start() {
   const cameraFocus = player.position.clone(); // 카메라가 바라보는 지점
   const direction = new THREE.Vector3();
   const velocity = new THREE.Vector3();
-  let walkTime = 0;
   let lastTime;
 
   renderer.setAnimationLoop((now) => {
@@ -321,11 +331,7 @@ async function start() {
       player.rotation.y += shortestTurn * smoothing(12, delta);
     }
 
-    // 걸을 때 종이 인형처럼 살짝 통통 튄다 (움직임 줄이기 설정이면 끔)
-    const hopping = walking && !reducedMotion.matches;
-    walkTime = hopping ? walkTime + delta : 0;
-    const hopHeight = Math.abs(Math.sin(walkTime * 9)) * 0.12;
-    body.position.y += (hopHeight - body.position.y) * smoothing(20, delta);
+    movePlayer(walking, delta);
 
     cameraFocus.lerp(player.position, smoothing(5, delta));
     camera.position.copy(cameraFocus).add(cameraOffset);
@@ -336,6 +342,7 @@ async function start() {
       .applyMatrix4(camera.matrixWorldInverse);
     sunShadow.follow(player.position.x, player.position.z);
     sunbeams.update(player.position);
+    snowfall.update(cameraFocus, delta);
     backdrop.follow(player.position.x);
     ground.draw(camera, player.position.z);
 
@@ -1908,6 +1915,117 @@ function createSunbeams(THREE, atmosphere) {
   return { beams, update };
 }
 
+// 눈밭에 내리는 눈. 캐릭터 둘레의 네모난 공간에 떠 있고, 한쪽 끝을 벗어난 눈송이는 반대쪽에서 다시 들어온다.
+// 자리는 땅을 기준으로 정하므로 걸으면 가까운 눈이 더 빨리 지나가고, 나무나 동물 뒤로 가면 가려진다.
+// 움직임은 모두 그래픽 장치가 계산해, 눈송이가 많아도 한 번에 그린다.
+function createSnowfall(THREE, { scene, atmosphere, backdrop, reducedMotion }) {
+  const near = 6; // 캐릭터에서 카메라 쪽으로 이만큼
+  const far = 15; // 먼 쪽으로 이만큼까지 눈을 둔다
+  const widest = 30; // 넓은 화면에서도 좌우로는 이만큼까지만 둔다
+  const room = new THREE.Vector3(widest, 8.5, near + far);
+
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+  geometry.setIndex([0, 1, 2, 0, 2, 3]);
+  const seeds = new Float32Array(SNOW_AMOUNT * widest * 4); // 처음 자리 셋과, 크기·빠르기·흔들림을 정하는 값
+  for (let i = 0; i < seeds.length; i++) seeds[i] = cellRandom(i, i % 4, 80);
+  geometry.setAttribute('seed', new THREE.InstancedBufferAttribute(seeds, 4));
+
+  const uniforms = {
+    room: { value: room },
+    heart: { value: new THREE.Vector3() }, // 눈이 내리는 공간의 가운데
+    drift: { value: new THREE.Vector2() }, // 바람에 밀린 거리
+    time: { value: 0 },
+    haze: { value: 0 },
+    horizon: backdrop.uniforms.horizon,
+    snowing: atmosphere.snowing,
+    tint: atmosphere.snowTint,
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `
+      attribute vec4 seed;
+      uniform vec3 room;
+      uniform vec3 heart;
+      uniform vec2 drift;
+      uniform float time;
+      uniform float haze;
+      uniform float snowing;
+      varying vec2 corner;
+      varying float strength;
+      varying float blur;
+      varying float foggy;
+      void main() {
+        float other = fract(seed.w * 57.31); // 크기와 상관없이 쓰는 또 하나의 무작위 값
+        float fall = ${SNOW_SPEED} * (0.7 + 0.6 * seed.w);
+        vec3 spot = seed.xyz * room;
+        spot.y -= time * fall;
+        spot.xz += drift * (0.7 + 0.6 * other);
+        spot.x += 0.22 * sin(time * (0.7 + other) + seed.y * 40.0);
+        spot.z += 0.16 * cos(time * (0.6 + other) + seed.x * 40.0);
+        // 공간의 끝을 벗어나면 반대쪽에서 이어진다. 그 순간이 보이지 않게 끝으로 갈수록 투명해진다.
+        vec3 ratio = fract((spot - heart) / room + 0.5);
+        vec3 edge = min(ratio, 1.0 - ratio) * room;
+        spot = heart + (ratio - 0.5) * room;
+
+        vec4 seen = viewMatrix * vec4(spot, 1.0);
+        float depth = -seen.z;
+        // 카메라에 가까운 눈일수록 초점이 나간 사진처럼 크고 흐리고 옅다
+        blur = clamp((8.0 - depth) / 6.0, 0.0, 1.0);
+        float radius = ${SNOW_SIZE} * (0.6 + 1.1 * seed.w * seed.w) * (1.0 + blur * 0.9);
+        seen.xy += position.xy * radius;
+        gl_Position = projectionMatrix * seen;
+
+        corner = position.xy;
+        // 눈이 시작될 때 한꺼번에 나타나지 않고 한 송이씩 늘어난다
+        float arrived = smoothstep(other * 0.8, other * 0.8 + 0.2, snowing);
+        strength = arrived * mix(0.95, 0.4, blur) * smoothstep(1.2, 3.0, depth)
+          * smoothstep(0.0, 0.35, edge.y) * smoothstep(0.0, 1.5, min(edge.x, edge.z));
+        foggy = 1.0 - exp(-haze * haze * depth * depth);
+      }`,
+    fragmentShader: `
+      uniform vec3 horizon;
+      uniform vec3 tint;
+      varying vec2 corner;
+      varying float strength;
+      varying float blur;
+      varying float foggy;
+      void main() {
+        float away = length(corner);
+        float shape = 1.0 - smoothstep(mix(0.55, 0.0, blur), 1.0, away);
+        if (shape * strength < 0.004) discard;
+        // 흰 땅 위에서도 보이도록 둘레에 푸른 그늘을 옅게 두른다
+        vec3 paper = tint * mix(vec3(1.0), vec3(0.5, 0.64, 0.84), smoothstep(0.3, 0.85, away) * (1.0 - blur));
+        gl_FragColor = vec4(mix(paper, horizon, foggy * 0.5), shape * strength);
+        #include <colorspace_fragment>
+      }`,
+  });
+  const flakes = new THREE.Mesh(geometry, material);
+  flakes.frustumCulled = false;
+
+  // 화면 폭만큼만 눈을 두고 개수도 그에 맞춰, 폰은 가볍게 하고 PC에서도 성기지 않게 한다
+  function fit(camera) {
+    const spread = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
+    room.x = Math.min(Math.max(2 * spread * (CAMERA_OFFSET[2] + far) * 0.85 + 3, 10), widest);
+    geometry.instanceCount = Math.round(room.x * SNOW_AMOUNT);
+  }
+
+  function update(focus, delta) {
+    // 움직임 줄이기 설정이면 화면 가득 움직이는 눈은 내리지 않는다
+    flakes.visible = atmosphere.snowing.value > 0.01 && !reducedMotion.matches;
+    if (!flakes.visible) return;
+    uniforms.time.value += delta;
+    const gust = 0.3 + 0.22 * Math.sin(uniforms.time.value * 0.35);
+    uniforms.drift.value.x += gust * delta;
+    uniforms.drift.value.y += gust * 0.3 * delta;
+    uniforms.heart.value.set(focus.x, room.y / 2, focus.z + (near - far) / 2);
+    uniforms.haze.value = scene.fog.density;
+  }
+  return { flakes, fit, update };
+}
+
 // 햇빛 그림자: 카메라에 보이는 바닥만큼만 좁게 비추고, 캐릭터를 따라 옮긴다.
 // 범위가 좁을수록 같은 크기의 그림으로도 그림자가 또렷하다.
 function createSunShadow(THREE, sun) {
@@ -2195,8 +2313,10 @@ function createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMa
     const gently = smoothing(1.2, delta);
     const haze = THEMES[theme].haze + (THEMES[following].haze - THEMES[theme].haze) * mixed;
     scene.fog.density += (haze - scene.fog.density) * gently;
-    const inForest = (theme === FOREST ? 1 - mixed : 0) + (following === FOREST ? mixed : 0);
-    forest += (inForest - forest) * gently;
+    const shareOf = (wantedTheme) =>
+      (theme === wantedTheme ? 1 - mixed : 0) + (following === wantedTheme ? mixed : 0);
+    forest += (shareOf(FOREST) - forest) * gently;
+    atmosphere.snowing.value += (shareOf(SNOWFIELD) - atmosphere.snowing.value) * gently;
 
     // 하늘 배경: 지평선색은 안개색과 같게 하고, 높은 하늘과 먼 산은 하루의 때와 테마를 함께 따른다
     const { hills } = THEMES[theme];
@@ -2221,6 +2341,12 @@ function createSky(THREE, { scene, light, sun, atmosphere, reducedMotion, lineMa
     sun.color.copy(now.sun).lerp(later.sun, ratio);
     sun.intensity = now.sunPower + (later.sunPower - now.sunPower) * ratio;
     const daylight = sun.intensity / 1.6;
+    // 눈송이는 둘레의 빛을 고루 받고 햇빛은 절반쯤 받는 흰 종이로 본다
+    atmosphere.snowTint.value.copy(light.color).multiplyScalar(light.intensity / Math.PI)
+      .add(wanted.copy(sun.color).multiplyScalar((sun.intensity / Math.PI) * 0.7));
+    // 노을빛을 그대로 받으면 눈이 아니라 불티처럼 보이므로, 밝기는 두고 빛깔만 흰색 쪽으로 당긴다
+    const { r, g, b } = atmosphere.snowTint.value;
+    atmosphere.snowTint.value.lerp(wanted.setScalar(Math.max(r, g, b)), 0.65);
     sun.color.lerp(forestSun, forest * 0.5);
     sun.intensity *= 1 + forest * 0.35;
     light.intensity *= 1 - forest * 0.14;
@@ -2243,44 +2369,228 @@ function cellRandom(column, row, salt = 0) {
   return ((hash ^ (hash >>> 16)) >>> 0) / 2 ** 32;
 }
 
-// 캐릭터: 종이 상자 몸통 + 앞쪽을 알려 주는 코
-function createPlayer(THREE) {
-  const player = new THREE.Group();
-  const body = new THREE.Group(); // 통통 튀는 움직임은 몸에만 준다
-  player.add(body);
+// 캐릭터: 종이접기 꼬마 여우. 앞(+z)을 보고 서 있다.
+// 모양과 재질은 여기서 한 번만 만들고, 움직일 때는 부위의 각도와 위치만 바꾼다.
+function createPlayer(THREE, { grain, reducedMotion }) {
+  const { fox: ORANGE, foxCream: CREAM, foxPaw: PAW, foxInk: INK } = COLORS;
+  const FOLD = '#cb5d29'; // 접혀 들어간 면. 이웃한 주황 면과 구별되게 조금 진하다
+  const paper = new THREE.MeshLambertMaterial({
+    vertexColors: true, flatShading: true, map: grain, bumpMap: grain, bumpScale: 5,
+  });
+  const { Vector3 } = THREE;
 
-  const boxGeometry = new THREE.BoxGeometry(0.6, 0.9, 0.45);
-  const box = new THREE.Mesh(
-    boxGeometry,
-    new THREE.MeshLambertMaterial({
-      color: COLORS.body,
-      polygonOffset: true,
-      polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
-    }),
-  );
-  box.position.y = 0.46;
-  box.add(
-    new THREE.LineSegments(
-      new THREE.EdgesGeometry(boxGeometry),
-      new THREE.LineBasicMaterial({ color: COLORS.bodyLine }),
-    ),
-  );
-  body.add(box);
-
-  const nose = new THREE.Mesh(
-    new THREE.ConeGeometry(0.1, 0.24, 4).rotateX(Math.PI / 2),
-    new THREE.MeshLambertMaterial({ color: COLORS.nose, flatShading: true }),
-  );
-  nose.position.set(0, 0.62, 0.33);
-  body.add(nose);
-
-  for (const part of [box, nose]) {
-    part.castShadow = true;
-    part.receiveShadow = true;
+  // 종이 면을 모아 하나의 모양으로 만든다. 세모는 점 셋, 네모는 점 넷으로 적는다.
+  // 면의 앞뒤는 적은 순서와 상관없이 그 조각의 가운데에서 바깥을 보도록 맞춘다.
+  function fold(...pieces) {
+    const positions = [];
+    const colors = [];
+    const uvs = [];
+    const normal = new Vector3();
+    const edge = new Vector3();
+    for (const { points, faces } of pieces) {
+      const spots = points.map((point) => new Vector3(...point));
+      const middle = spots.reduce((sum, spot) => sum.add(spot), new Vector3()).divideScalar(spots.length);
+      for (const [color, ...corners] of faces) {
+        const { r, g, b } = new THREE.Color(color);
+        for (let i = 2; i < corners.length; i++) {
+          const triangle = [corners[0], corners[i - 1], corners[i]].map((index) => spots[index]);
+          normal.subVectors(triangle[1], triangle[0]).cross(edge.subVectors(triangle[2], triangle[0]));
+          if (normal.dot(edge.subVectors(triangle[0], middle)) < 0) {
+            triangle.reverse();
+            normal.negate();
+          }
+          // 면이 바라보는 쪽에서 종이 결을 곧게 비춘다. 가까이서 보는 주인공이라 소품보다 결을 촘촘히 입힌다.
+          const [nx, ny, nz] = normal.toArray().map(Math.abs);
+          for (const { x, y, z } of triangle) {
+            positions.push(x, y, z);
+            colors.push(r, g, b);
+            uvs.push((nx > ny && nx > nz ? z : x) / 1.1, (ny > nx && ny > nz ? z : y) / 1.1);
+          }
+        }
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.computeVertexNormals();
+    return geometry;
+  }
+  // 네모난 띠를 층층이 쌓은 조각. rings는 아래부터 [가운데 x, y, z, 좌우 폭, 앞뒤 폭]이고, 띠마다 색을 준다.
+  function column(rings, bands) {
+    const points = rings.flatMap(([x, y, z, width, depth]) => [
+      [x - width, y, z - depth], [x + width, y, z - depth], [x + width, y, z + depth], [x - width, y, z + depth],
+    ]);
+    const faces = bands.flatMap((color, ring) =>
+      [0, 1, 2, 3].map((i) => {
+        const a = ring * 4 + i;
+        const b = ring * 4 + ((i + 1) % 4);
+        return [color, a, b, b + 4, a + 4];
+      }),
+    );
+    const last = (rings.length - 1) * 4;
+    faces.push([bands[0], 0, 1, 2, 3], [bands.at(-1), last, last + 1, last + 2, last + 3]);
+    return { points, faces };
+  }
+  // 동그란 단추 눈
+  function button(x, y, z, radius, color) {
+    const ball = new THREE.IcosahedronGeometry(radius, 2).attributes.position;
+    const points = Array.from({ length: ball.count }, (_, i) => [ball.getX(i) + x, ball.getY(i) + y, ball.getZ(i) + z]);
+    const faces = Array.from({ length: ball.count / 3 }, (_, i) => [color, i * 3, i * 3 + 1, i * 3 + 2]);
+    return { points, faces };
   }
 
-  return { player, body };
+  const part = (geometry, parent, position) => {
+    const mesh = new THREE.Mesh(geometry, paper);
+    mesh.position.set(...position);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    parent.add(mesh);
+    return mesh;
+  };
+
+  const player = new THREE.Group();
+  const hop = new THREE.Group(); // 걸을 때 온몸이 통통 튀는 움직임
+  const upper = new THREE.Group(); // 숨 쉴 때 다리는 두고 윗몸만 오르내리는 움직임
+  player.add(hop);
+  hop.add(upper);
+
+  // 몸통과 가슴 털
+  const torso = part(fold(
+    {
+      points: [
+        [-0.12, 0.56, 0.17], [0.12, 0.56, 0.17], [0.11, 0.52, -0.27], [-0.11, 0.52, -0.27], // 등
+        [-0.18, 0.4, 0.15], [0.18, 0.4, 0.15], [0.17, 0.38, -0.27], [-0.17, 0.38, -0.27], // 옆구리
+        [-0.1, 0.25, 0.18], [0.1, 0.25, 0.18], [0.09, 0.28, -0.26], [-0.09, 0.28, -0.26], // 배
+        [0, 0.585, -0.04], // 등줄기
+      ],
+      faces: [
+        [ORANGE, 0, 1, 12], [FOLD, 1, 2, 12], [ORANGE, 2, 3, 12], [ORANGE, 3, 0, 12],
+        [ORANGE, 1, 5, 2], [FOLD, 5, 6, 2], [ORANGE, 0, 4, 3], [FOLD, 4, 7, 3],
+        [FOLD, 5, 9, 10], [ORANGE, 5, 10, 6], [FOLD, 4, 8, 11], [ORANGE, 4, 11, 7],
+        [ORANGE, 0, 1, 5, 9, 8, 4], [ORANGE, 2, 3, 7, 11, 10, 6], [FOLD, 8, 9, 10, 11],
+      ],
+    },
+    {
+      points: [
+        [-0.125, 0.57, 0.17], [0.125, 0.57, 0.17], [0.13, 0.38, 0.18], [0, 0.2, 0.2], [-0.13, 0.38, 0.18],
+        [0, 0.42, 0.29], [0, 0.4, 0.1],
+      ],
+      faces: [
+        [CREAM, 0, 1, 5], [CREAM, 1, 2, 5], [CREAM, 2, 3, 5], [CREAM, 3, 4, 5], [CREAM, 4, 0, 5],
+        [CREAM, 0, 1, 6], [CREAM, 1, 2, 6], [CREAM, 2, 3, 6], [CREAM, 3, 4, 6], [CREAM, 4, 0, 6],
+      ],
+    },
+    // 목: 고개를 까딱여도 머리와 몸 사이가 벌어져 보이지 않게 머리 안까지 올라간다
+    column([[0, 0.48, 0.08, 0.11, 0.1], [0, 0.72, 0.16, 0.08, 0.08]], [ORANGE]),
+  ), upper, [0, 0, 0]);
+
+  // 머리: 넓은 볼에서 코끝으로 모이는 마름모꼴
+  const head = part(fold(
+    {
+      points: [
+        [-0.13, 0.21, 0.05], [0.13, 0.21, 0.05], [0.11, 0.17, -0.17], [-0.11, 0.17, -0.17], // 0~3 정수리
+        [-0.35, 0.0, 0.0], [0.35, 0.0, 0.0], // 4, 5 볼 끝
+        [-0.05, -0.08, 0.32], [0.05, -0.08, 0.32], // 6, 7 콧등
+        [-0.15, -0.17, 0.05], [0.15, -0.17, 0.05], [0, -0.165, 0.3], // 8~10 턱
+        [-0.18, -0.08, -0.19], [0.18, -0.08, -0.19], // 11, 12 뒤통수
+      ],
+      faces: [
+        [ORANGE, 0, 1, 7, 6], [FOLD, 1, 5, 7], [FOLD, 0, 4, 6],
+        [CREAM, 5, 7, 9], [CREAM, 7, 10, 9], [CREAM, 4, 6, 8], [CREAM, 6, 10, 8], [CREAM, 6, 7, 10], [CREAM, 8, 9, 10],
+        [ORANGE, 0, 1, 2, 3], [ORANGE, 1, 2, 5], [FOLD, 2, 12, 5], [ORANGE, 0, 3, 4], [FOLD, 3, 11, 4],
+        [ORANGE, 2, 3, 11, 12], [CREAM, 5, 12, 9], [CREAM, 4, 11, 8], [FOLD, 8, 9, 12, 11],
+      ],
+    },
+    {
+      points: [[-0.055, -0.07, 0.315], [0.055, -0.07, 0.315], [0, -0.14, 0.32], [0, -0.095, 0.375], [0, -0.09, 0.28]],
+      faces: [[INK, 0, 1, 3], [INK, 1, 2, 3], [INK, 2, 0, 3], [INK, 0, 1, 4], [INK, 1, 2, 4], [INK, 2, 0, 4]],
+    },
+    ...[-1, 1].flatMap((side) => [
+      button(side * 0.175, 0.03, 0.145, 0.046, INK),
+      button(side * 0.175 - 0.012, 0.053, 0.183, 0.011, '#ffffff'),
+    ]),
+  ), upper, [0, 0.69, 0.22]);
+
+  // 귀: 앞은 바깥쪽 절반이 크림색이고 뒤는 주황색인 뾰족한 고깔
+  const ears = [-1, 1].map((side) => part(fold({
+    points: [
+      [side * -0.12, 0.03, 0.02], [side * 0.0, -0.02, 0.07], [side * 0.15, -0.1, 0.0], [side * 0.02, 0, -0.11],
+      [side * 0.1, 0.3, -0.03],
+    ],
+    faces: [[ORANGE, 0, 1, 4], [CREAM, 1, 2, 4], [ORANGE, 2, 3, 4], [FOLD, 3, 0, 4], [FOLD, 0, 1, 2, 3]],
+  }), head, [side * 0.18, 0.17, -0.02]));
+
+  // 다리: 앞다리와 뒷다리 모양을 하나씩 만들어 좌우가 함께 쓴다
+  const frontLeg = fold(column(
+    [[0, -0.37, 0.015, 0.036, 0.04], [0, -0.29, 0.01, 0.044, 0.047], [0, 0.05, 0, 0.07, 0.085]],
+    [PAW, ORANGE],
+  ));
+  const backLeg = fold(column(
+    [[0, -0.37, 0.0, 0.036, 0.042], [0, -0.29, -0.01, 0.044, 0.05], [0, -0.14, -0.03, 0.055, 0.065], [0, 0.06, 0.02, 0.07, 0.105]],
+    [PAW, FOLD, ORANGE],
+  ));
+  const legs = [[-1, 1, 1], [1, 1, -1], [-1, -1, -1], [1, -1, 1]].map(([side, end, phase]) => ({
+    mesh: part(end > 0 ? frontLeg : backLeg, hop, [side * 0.115, 0.37, end > 0 ? 0.12 : -0.2]),
+    phase, // 대각선으로 마주 보는 두 다리가 함께 나간다
+  }));
+
+  // 꼬리: 가운데가 통통하고 끝이 크림색. 크림색 경계는 지그재그로 접는다.
+  const tail = part(fold({
+    points: [
+      [-0.04, 0, -0.04], [0.04, 0, -0.04], [0.04, 0, 0.04], [-0.04, 0, 0.04], // 0~3 뿌리
+      [-0.17, 0.25, 0], [0, 0.22, -0.17], [0.17, 0.25, 0], [0, 0.22, 0.13], // 4~7 통통한 곳
+      [-0.165, 0.43, 0], [0, 0.36, -0.165], [0.165, 0.43, 0], [0, 0.36, 0.13], // 8~11 크림색 경계
+      [0, 0.7, 0.01], // 12 끝
+    ],
+    faces: [
+      [FOLD, 0, 1, 2, 3],
+      [ORANGE, 0, 1, 5], [FOLD, 1, 5, 6], [ORANGE, 1, 2, 6], [ORANGE, 2, 6, 7], [FOLD, 2, 3, 7], [ORANGE, 3, 7, 4],
+      [ORANGE, 3, 0, 4], [FOLD, 0, 4, 5],
+      [ORANGE, 4, 5, 9, 8], [FOLD, 5, 6, 10, 9], [ORANGE, 6, 7, 11, 10], [FOLD, 7, 4, 8, 11],
+      [CREAM, 8, 9, 12], [CREAM, 9, 10, 12], [CREAM, 10, 11, 12], [CREAM, 11, 8, 12],
+    ],
+  }), upper, [0, 0.45, -0.24]);
+
+  const TAIL_LEAN = -0.62; // 꼬리가 뒤로 기운 각도
+  const LEG_SWING = 0.55; // 다리를 앞뒤로 벌리는 각도
+  tail.rotation.x = TAIL_LEAN;
+  let time = 0;
+  let stride = 0; // 걸음의 어디쯤인지
+  let pace = 0; // 0 = 멈춤, 1 = 걷는 중. 두 동작이 뚝 끊기지 않게 서서히 오간다
+
+  function update(walking, delta) {
+    // 움직임 줄이기 설정이면 반듯하게 선 채로 이동만 한다
+    const still = reducedMotion.matches;
+    time += delta;
+    pace += ((walking && !still ? 1 : 0) - pace) * smoothing(12, delta);
+    stride = pace > 0.01 ? stride + delta * 10 : 0;
+    const rest = still ? 0 : 1 - pace;
+    const step = Math.sin(stride);
+
+    for (const { mesh, phase } of legs) mesh.rotation.x = step * phase * LEG_SWING * pace;
+    hop.position.y = Math.abs(step) * 0.09 * pace;
+    hop.rotation.z = step * 0.035 * pace; // 발을 바꿀 때마다 몸이 좌우로 조금 기운다
+
+    const breath = Math.sin(time * 2.4);
+    upper.position.y = breath * 0.013 * rest;
+    torso.scale.x = 1 + breath * 0.02 * rest;
+    head.rotation.x = Math.cos(stride * 2) * 0.04 * pace + Math.sin(time * 2.4 - 0.6) * 0.025 * rest;
+    head.rotation.z = Math.sin(time * 0.7) * 0.05 * rest;
+
+    tail.rotation.z = Math.sin(stride - 0.8) * 0.34 * pace + Math.sin(time * 1.9) * 0.16 * rest;
+    tail.rotation.x = TAIL_LEAN + Math.sin(stride * 2) * 0.07 * pace + Math.sin(time * 1.2) * 0.04 * rest;
+
+    // 서 있을 때는 귀를 이따금 한쪽씩 쫑긋하고, 걸을 때는 발걸음에 맞춰 조금 까딱인다
+    for (const [i, ear] of ears.entries()) {
+      const beat = (time + i * 1.7) % 3.9;
+      const twitch = beat < 0.45 ? Math.sin((beat / 0.45) * Math.PI * 3) * (1 - beat / 0.45) : 0;
+      ear.rotation.z = (i === 0 ? 1 : -1) * twitch * 0.2 * rest;
+      ear.rotation.x = -Math.abs(step) * 0.13 * pace;
+    }
+  }
+
+  return { player, update };
 }
 
 start().catch((error) => {
