@@ -4,10 +4,12 @@ const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module
 
 // ── 조절하기 쉬운 값들 ─────────────────────────────
 const COLORS = {
-  fox: '#d96b34', // 주인공 여우의 주황 종이
-  foxCream: '#f2eae0',
-  foxPaw: '#4a3024',
-  foxInk: '#1d1a19', // 눈과 코
+  penguin: '#3a4b74', // 주인공 펭귄의 남색 종이
+  penguinFold: '#2a3759', // 접혀 들어간 면. 이웃한 남색 면과 구별되게 조금 진하다
+  penguinCream: '#f6f0e4',
+  penguinBeak: '#f7a823', // 부리와 발
+  penguinBeakFold: '#e98a1c',
+  penguinInk: '#15151a', // 눈
   path: '#a9604a', // 붉은 화산송이 흙길
   pathDark: '#7f4534',
 };
@@ -2369,11 +2371,13 @@ function cellRandom(column, row, salt = 0) {
   return ((hash ^ (hash >>> 16)) >>> 0) / 2 ** 32;
 }
 
-// 캐릭터: 종이접기 꼬마 여우. 앞(+z)을 보고 서 있다.
+// 캐릭터: 종이접기 아기 펭귄. 앞(+z)을 보고 서 있다.
 // 모양과 재질은 여기서 한 번만 만들고, 움직일 때는 부위의 각도와 위치만 바꾼다.
 function createPlayer(THREE, { grain, reducedMotion }) {
-  const { fox: ORANGE, foxCream: CREAM, foxPaw: PAW, foxInk: INK } = COLORS;
-  const FOLD = '#cb5d29'; // 접혀 들어간 면. 이웃한 주황 면과 구별되게 조금 진하다
+  const {
+    penguin: NAVY, penguinFold: FOLD, penguinCream: CREAM, penguinBeak: BEAK, penguinBeakFold: BEAK_FOLD, penguinInk: INK,
+  } = COLORS;
+  // 소품과 같은 종류의 재질이라 빛이 번들거리지 않는 종이로 보인다
   const paper = new THREE.MeshLambertMaterial({
     vertexColors: true, flatShading: true, map: grain, bumpMap: grain, bumpScale: 5,
   });
@@ -2416,22 +2420,6 @@ function createPlayer(THREE, { grain, reducedMotion }) {
     geometry.computeVertexNormals();
     return geometry;
   }
-  // 네모난 띠를 층층이 쌓은 조각. rings는 아래부터 [가운데 x, y, z, 좌우 폭, 앞뒤 폭]이고, 띠마다 색을 준다.
-  function column(rings, bands) {
-    const points = rings.flatMap(([x, y, z, width, depth]) => [
-      [x - width, y, z - depth], [x + width, y, z - depth], [x + width, y, z + depth], [x - width, y, z + depth],
-    ]);
-    const faces = bands.flatMap((color, ring) =>
-      [0, 1, 2, 3].map((i) => {
-        const a = ring * 4 + i;
-        const b = ring * 4 + ((i + 1) % 4);
-        return [color, a, b, b + 4, a + 4];
-      }),
-    );
-    const last = (rings.length - 1) * 4;
-    faces.push([bands[0], 0, 1, 2, 3], [bands.at(-1), last, last + 1, last + 2, last + 3]);
-    return { points, faces };
-  }
   // 동그란 단추 눈
   function button(x, y, z, radius, color) {
     const ball = new THREE.IcosahedronGeometry(radius, 2).attributes.position;
@@ -2439,6 +2427,12 @@ function createPlayer(THREE, { grain, reducedMotion }) {
     const faces = Array.from({ length: ball.count / 3 }, (_, i) => [color, i * 3, i * 3 + 1, i * 3 + 2]);
     return { points, faces };
   }
+
+  // 좌우가 똑같은 조각. 오른쪽 절반만 적으면 왼쪽은 뒤집어 만든다.
+  const mirrored = (points, faces) => [-1, 1].map((side) => ({
+    points: points.map(([x, y, z]) => [x * side, y, z]),
+    faces,
+  }));
 
   const part = (geometry, parent, position) => {
     const mesh = new THREE.Mesh(geometry, paper);
@@ -2450,111 +2444,105 @@ function createPlayer(THREE, { grain, reducedMotion }) {
   };
 
   const player = new THREE.Group();
-  const hop = new THREE.Group(); // 걸을 때 온몸이 통통 튀는 움직임
-  const upper = new THREE.Group(); // 숨 쉴 때 다리는 두고 윗몸만 오르내리는 움직임
-  player.add(hop);
-  hop.add(upper);
+  const upper = new THREE.Group(); // 뒤뚱거리는 윗몸. 발은 땅을 딛고 있도록 따로 둔다
+  player.add(upper);
 
-  // 몸통과 가슴 털
+  // 몸통: 공처럼 둥글고 통통한 달걀꼴. 앞은 크림색 배, 옆과 뒤는 남색이다.
+  // 층마다 [높이, 좌우 반지름, 앞 반지름, 뒤 반지름]이고, 앞(0도)에서 뒤(180도)로 돌며 꼭짓점을 찍는다.
+  const layers = [
+    [0.04, 0.23, 0.2, 0.21], [0.14, 0.37, 0.34, 0.33], [0.29, 0.43, 0.4, 0.38], [0.45, 0.39, 0.355, 0.34], [0.61, 0.3, 0.26, 0.26],
+  ];
+  const turns = [0, 28, 55, 95, 138, 180].map(THREE.MathUtils.degToRad);
+  const columns = turns.length;
+  const bodyPoints = layers.flatMap(([y, side, front, back], layer) =>
+    turns.map((turn, i) => {
+      // 배 한가운데의 꼭짓점은 층마다 좌우로 어긋나게 두어, 면이 바둑판처럼 가지런해지지 않게 한다
+      const angle = i === 1 ? turn + (layer % 2 === 0 ? 0.24 : -0.24) : turn;
+      return [side * Math.sin(angle), y, Math.cos(angle) * (Math.cos(angle) > 0 ? front : back)];
+    }),
+  );
+  const bodyFaces = [[NAVY, ...turns.keys()], [NAVY, ...turns.map((_, i) => (layers.length - 1) * columns + i)]];
+  for (let layer = 0; layer < layers.length - 1; layer++) {
+    for (let i = 0; i < columns - 1; i++) {
+      const corner = layer * columns + i;
+      const [low, lowNext, high, highNext] = [corner, corner + 1, corner + columns, corner + columns + 1];
+      // 대각선을 번갈아 접어 종이를 이리저리 접은 결을 낸다
+      const [first, second] = (layer + i) % 2 === 0
+        ? [[low, lowNext, highNext], [low, highNext, high]]
+        : [[low, lowNext, high], [lowNext, highNext, high]];
+      const belly = i < 2;
+      bodyFaces.push([belly ? CREAM : NAVY, ...first], [belly ? CREAM : FOLD, ...second]);
+    }
+  }
   const torso = part(fold(
-    {
-      points: [
-        [-0.12, 0.56, 0.17], [0.12, 0.56, 0.17], [0.11, 0.52, -0.27], [-0.11, 0.52, -0.27], // 등
-        [-0.18, 0.4, 0.15], [0.18, 0.4, 0.15], [0.17, 0.38, -0.27], [-0.17, 0.38, -0.27], // 옆구리
-        [-0.1, 0.25, 0.18], [0.1, 0.25, 0.18], [0.09, 0.28, -0.26], [-0.09, 0.28, -0.26], // 배
-        [0, 0.585, -0.04], // 등줄기
-      ],
-      faces: [
-        [ORANGE, 0, 1, 12], [FOLD, 1, 2, 12], [ORANGE, 2, 3, 12], [ORANGE, 3, 0, 12],
-        [ORANGE, 1, 5, 2], [FOLD, 5, 6, 2], [ORANGE, 0, 4, 3], [FOLD, 4, 7, 3],
-        [FOLD, 5, 9, 10], [ORANGE, 5, 10, 6], [FOLD, 4, 8, 11], [ORANGE, 4, 11, 7],
-        [ORANGE, 0, 1, 5, 9, 8, 4], [ORANGE, 2, 3, 7, 11, 10, 6], [FOLD, 8, 9, 10, 11],
-      ],
-    },
-    {
-      points: [
-        [-0.125, 0.57, 0.17], [0.125, 0.57, 0.17], [0.13, 0.38, 0.18], [0, 0.2, 0.2], [-0.13, 0.38, 0.18],
-        [0, 0.42, 0.29], [0, 0.4, 0.1],
-      ],
-      faces: [
-        [CREAM, 0, 1, 5], [CREAM, 1, 2, 5], [CREAM, 2, 3, 5], [CREAM, 3, 4, 5], [CREAM, 4, 0, 5],
-        [CREAM, 0, 1, 6], [CREAM, 1, 2, 6], [CREAM, 2, 3, 6], [CREAM, 3, 4, 6], [CREAM, 4, 0, 6],
-      ],
-    },
-    // 목: 고개를 까딱여도 머리와 몸 사이가 벌어져 보이지 않게 머리 안까지 올라간다
-    column([[0, 0.48, 0.08, 0.11, 0.1], [0, 0.72, 0.16, 0.08, 0.08]], [ORANGE]),
+    ...mirrored(bodyPoints, bodyFaces),
+    // 짧은 꽁지
+    ...mirrored(
+      [[0, 0.23, -0.3], [0.09, 0.14, -0.27], [0, 0.08, -0.25], [0, 0.15, -0.46]],
+      [[FOLD, 0, 1, 3], [NAVY, 1, 2, 3], [NAVY, 0, 1, 2]],
+    ),
   ), upper, [0, 0, 0]);
 
-  // 머리: 넓은 볼에서 코끝으로 모이는 마름모꼴
+  // 머리: 이마의 남색이 부리까지 뾰족하게 내려와 두 볼을 나눈다
   const head = part(fold(
-    {
-      points: [
-        [-0.13, 0.21, 0.05], [0.13, 0.21, 0.05], [0.11, 0.17, -0.17], [-0.11, 0.17, -0.17], // 0~3 정수리
-        [-0.35, 0.0, 0.0], [0.35, 0.0, 0.0], // 4, 5 볼 끝
-        [-0.05, -0.08, 0.32], [0.05, -0.08, 0.32], // 6, 7 콧등
-        [-0.15, -0.17, 0.05], [0.15, -0.17, 0.05], [0, -0.165, 0.3], // 8~10 턱
-        [-0.18, -0.08, -0.19], [0.18, -0.08, -0.19], // 11, 12 뒤통수
+    ...mirrored(
+      [
+        [0, -0.2, 0.23], [0.2, -0.2, 0.16], [0.28, -0.2, -0.04], [0, -0.2, -0.25], // 0~3 턱
+        [0, -0.05, 0.31], [0.29, -0.06, 0.15], [0.36, -0.03, -0.05], [0.21, -0.02, -0.28], [0, -0.02, -0.32], // 4~8 볼
+        [0.07, 0.13, 0.285], [0.235, 0.14, 0.185], [0.32, 0.13, -0.01], [0.19, 0.15, -0.24], [0, 0.15, -0.28], // 9~13 이마
+        [0, 0.15, 0.3], [0.15, 0.255, 0.12], [0.14, 0.255, -0.12], [0, 0.285, 0.12], [0, 0.28, -0.13], // 14~18 정수리
       ],
-      faces: [
-        [ORANGE, 0, 1, 7, 6], [FOLD, 1, 5, 7], [FOLD, 0, 4, 6],
-        [CREAM, 5, 7, 9], [CREAM, 7, 10, 9], [CREAM, 4, 6, 8], [CREAM, 6, 10, 8], [CREAM, 6, 7, 10], [CREAM, 8, 9, 10],
-        [ORANGE, 0, 1, 2, 3], [ORANGE, 1, 2, 5], [FOLD, 2, 12, 5], [ORANGE, 0, 3, 4], [FOLD, 3, 11, 4],
-        [ORANGE, 2, 3, 11, 12], [CREAM, 5, 12, 9], [CREAM, 4, 11, 8], [FOLD, 8, 9, 12, 11],
+      [
+        [CREAM, 0, 1, 4], [CREAM, 1, 5, 4], [CREAM, 4, 5, 10], [CREAM, 4, 10, 9],
+        [NAVY, 4, 9, 14], [FOLD, 14, 9, 15], [NAVY, 14, 15, 17], [NAVY, 9, 10, 15], [FOLD, 10, 11, 15],
+        [FOLD, 1, 2, 5], [NAVY, 2, 6, 5], [FOLD, 5, 6, 11], [NAVY, 5, 11, 10],
+        [NAVY, 2, 3, 7], [FOLD, 2, 7, 6], [NAVY, 3, 8, 7], [NAVY, 6, 7, 11], [FOLD, 7, 12, 11],
+        [NAVY, 7, 8, 13], [FOLD, 7, 13, 12], [NAVY, 11, 12, 16], [FOLD, 11, 16, 15],
+        [NAVY, 12, 13, 18], [FOLD, 12, 18, 16], [FOLD, 15, 16, 18, 17], [NAVY, 0, 1, 2, 3],
       ],
-    },
-    {
-      points: [[-0.055, -0.07, 0.315], [0.055, -0.07, 0.315], [0, -0.14, 0.32], [0, -0.095, 0.375], [0, -0.09, 0.28]],
-      faces: [[INK, 0, 1, 3], [INK, 1, 2, 3], [INK, 2, 0, 3], [INK, 0, 1, 4], [INK, 1, 2, 4], [INK, 2, 0, 4]],
-    },
+    ),
+    // 부리: 위아래 색이 조금 다른 네모뿔
+    ...mirrored(
+      [[0, 0.045, 0.295], [0.09, -0.035, 0.28], [0, -0.1, 0.265], [0, -0.035, 0.44]],
+      [[BEAK, 0, 1, 3], [BEAK_FOLD, 1, 2, 3], [BEAK, 0, 1, 2]],
+    ),
     ...[-1, 1].flatMap((side) => [
-      button(side * 0.175, 0.03, 0.145, 0.046, INK),
-      button(side * 0.175 - 0.012, 0.053, 0.183, 0.011, '#ffffff'),
+      button(side * 0.165, 0.042, 0.203, 0.062, INK),
+      button(side * 0.165 + 0.015, 0.066, 0.254, 0.015, '#ffffff'),
     ]),
-  ), upper, [0, 0.69, 0.22]);
+  ), upper, [0, 0.76, 0]);
 
-  // 귀: 앞은 바깥쪽 절반이 크림색이고 뒤는 주황색인 뾰족한 고깔
-  const ears = [-1, 1].map((side) => part(fold({
-    points: [
-      [side * -0.12, 0.03, 0.02], [side * 0.0, -0.02, 0.07], [side * 0.15, -0.1, 0.0], [side * 0.02, 0, -0.11],
-      [side * 0.1, 0.3, -0.03],
-    ],
-    faces: [[ORANGE, 0, 1, 4], [CREAM, 1, 2, 4], [ORANGE, 2, 3, 4], [FOLD, 3, 0, 4], [FOLD, 0, 1, 2, 3]],
-  }), head, [side * 0.18, 0.17, -0.02]));
+  // 날개: 어깨에 매달린 납작한 종이. 끝으로 갈수록 좁아진다.
+  const wings = [-1, 1].map((side) => {
+    const outline = [[0, 0.03, 0.08], [0, 0.03, -0.08], [0.02, -0.22, -0.1], [0.04, -0.4, -0.06], [0.02, -0.2, 0.07]];
+    const points = [0.025, -0.015].flatMap((thick) => outline.map(([x, y, z]) => [side * (x + thick), y, z]));
+    return {
+      side,
+      mesh: part(fold({
+        points,
+        faces: [
+          [NAVY, 0, 1, 2, 4], [FOLD, 2, 3, 4], [FOLD, 5, 6, 7, 9], [NAVY, 7, 8, 9],
+          ...[0, 1, 2, 3, 4].map((i) => [FOLD, i, (i + 1) % 5, ((i + 1) % 5) + 5, i + 5]),
+        ],
+      }), upper, [side * 0.27, 0.53, -0.01]),
+    };
+  });
 
-  // 다리: 앞다리와 뒷다리 모양을 하나씩 만들어 좌우가 함께 쓴다
-  const frontLeg = fold(column(
-    [[0, -0.37, 0.015, 0.036, 0.04], [0, -0.29, 0.01, 0.044, 0.047], [0, 0.05, 0, 0.07, 0.085]],
-    [PAW, ORANGE],
-  ));
-  const backLeg = fold(column(
-    [[0, -0.37, 0.0, 0.036, 0.042], [0, -0.29, -0.01, 0.044, 0.05], [0, -0.14, -0.03, 0.055, 0.065], [0, 0.06, 0.02, 0.07, 0.105]],
-    [PAW, FOLD, ORANGE],
-  ));
-  const legs = [[-1, 1, 1], [1, 1, -1], [-1, -1, -1], [1, -1, 1]].map(([side, end, phase]) => ({
-    mesh: part(end > 0 ? frontLeg : backLeg, hop, [side * 0.115, 0.37, end > 0 ? 0.12 : -0.2]),
-    phase, // 대각선으로 마주 보는 두 다리가 함께 나간다
-  }));
+  // 발: 가운데가 접힌 발가락 두 갈래를 벌려 붙인 오리발. 한 모양을 양쪽이 함께 쓴다.
+  const webbed = fold(...[-0.42, 0.42].map((turn) => ({
+    points: [[0, 0, -0.07], [-0.06, 0, 0.13], [0, 0, 0.19], [0.06, 0, 0.13], [0, 0.07, 0.03]]
+      .map(([x, y, z]) => [x * Math.cos(turn) + z * Math.sin(turn), y, z * Math.cos(turn) - x * Math.sin(turn)]),
+    faces: [[BEAK, 0, 1, 4], [BEAK, 1, 2, 4], [BEAK_FOLD, 2, 3, 4], [BEAK_FOLD, 3, 0, 4], [BEAK_FOLD, 0, 1, 2, 3]],
+  })));
+  const feet = [-1, 1].map((side) => {
+    const mesh = part(webbed, player, [side * 0.19, 0.005, 0.2]);
+    mesh.rotation.y = side * 0.3;
+    mesh.scale.setScalar(1.15);
+    return { side, mesh };
+  });
 
-  // 꼬리: 가운데가 통통하고 끝이 크림색. 크림색 경계는 지그재그로 접는다.
-  const tail = part(fold({
-    points: [
-      [-0.04, 0, -0.04], [0.04, 0, -0.04], [0.04, 0, 0.04], [-0.04, 0, 0.04], // 0~3 뿌리
-      [-0.17, 0.25, 0], [0, 0.22, -0.17], [0.17, 0.25, 0], [0, 0.22, 0.13], // 4~7 통통한 곳
-      [-0.165, 0.43, 0], [0, 0.36, -0.165], [0.165, 0.43, 0], [0, 0.36, 0.13], // 8~11 크림색 경계
-      [0, 0.7, 0.01], // 12 끝
-    ],
-    faces: [
-      [FOLD, 0, 1, 2, 3],
-      [ORANGE, 0, 1, 5], [FOLD, 1, 5, 6], [ORANGE, 1, 2, 6], [ORANGE, 2, 6, 7], [FOLD, 2, 3, 7], [ORANGE, 3, 7, 4],
-      [ORANGE, 3, 0, 4], [FOLD, 0, 4, 5],
-      [ORANGE, 4, 5, 9, 8], [FOLD, 5, 6, 10, 9], [ORANGE, 6, 7, 11, 10], [FOLD, 7, 4, 8, 11],
-      [CREAM, 8, 9, 12], [CREAM, 9, 10, 12], [CREAM, 10, 11, 12], [CREAM, 11, 8, 12],
-    ],
-  }), upper, [0, 0.45, -0.24]);
-
-  const TAIL_LEAN = -0.62; // 꼬리가 뒤로 기운 각도
-  const LEG_SWING = 0.55; // 다리를 앞뒤로 벌리는 각도
-  tail.rotation.x = TAIL_LEAN;
+  const FOOT_FRONT = 0.2; // 서 있을 때 발의 앞뒤 자리
+  const WING_REST = 0.66; // 서 있을 때 날개를 벌린 각도
   let time = 0;
   let stride = 0; // 걸음의 어디쯤인지
   let pace = 0; // 0 = 멈춤, 1 = 걷는 중. 두 동작이 뚝 끊기지 않게 서서히 오간다
@@ -2564,29 +2552,35 @@ function createPlayer(THREE, { grain, reducedMotion }) {
     const still = reducedMotion.matches;
     time += delta;
     pace += ((walking && !still ? 1 : 0) - pace) * smoothing(12, delta);
-    stride = pace > 0.01 ? stride + delta * 10 : 0;
+    stride = pace > 0.01 ? stride + delta * 11 : 0;
     const rest = still ? 0 : 1 - pace;
     const step = Math.sin(stride);
-
-    for (const { mesh, phase } of legs) mesh.rotation.x = step * phase * LEG_SWING * pace;
-    hop.position.y = Math.abs(step) * 0.09 * pace;
-    hop.rotation.z = step * 0.035 * pace; // 발을 바꿀 때마다 몸이 좌우로 조금 기운다
-
     const breath = Math.sin(time * 2.4);
-    upper.position.y = breath * 0.013 * rest;
-    torso.scale.x = 1 + breath * 0.02 * rest;
-    head.rotation.x = Math.cos(stride * 2) * 0.04 * pace + Math.sin(time * 2.4 - 0.6) * 0.025 * rest;
-    head.rotation.z = Math.sin(time * 0.7) * 0.05 * rest;
 
-    tail.rotation.z = Math.sin(stride - 0.8) * 0.34 * pace + Math.sin(time * 1.9) * 0.16 * rest;
-    tail.rotation.x = TAIL_LEAN + Math.sin(stride * 2) * 0.07 * pace + Math.sin(time * 1.2) * 0.04 * rest;
+    // 한 발을 들어 앞으로 내딛는 동안 다른 발은 땅을 딛고 뒤로 밀린다
+    for (const { side, mesh } of feet) {
+      const lift = Math.max(step * side, 0);
+      mesh.position.y = 0.005 + lift * 0.085 * pace;
+      mesh.position.z = FOOT_FRONT - Math.cos(stride) * side * 0.09 * pace;
+      mesh.rotation.x = -lift * 0.35 * pace;
+    }
 
-    // 서 있을 때는 귀를 이따금 한쪽씩 쫑긋하고, 걸을 때는 발걸음에 맞춰 조금 까딱인다
-    for (const [i, ear] of ears.entries()) {
-      const beat = (time + i * 1.7) % 3.9;
-      const twitch = beat < 0.45 ? Math.sin((beat / 0.45) * Math.PI * 3) * (1 - beat / 0.45) : 0;
-      ear.rotation.z = (i === 0 ? 1 : -1) * twitch * 0.2 * rest;
-      ear.rotation.x = -Math.abs(step) * 0.13 * pace;
+    // 몸은 딛고 있는 발 쪽으로 기울며 뒤뚱거린다
+    upper.rotation.z = step * 0.13 * pace;
+    upper.rotation.y = Math.cos(stride) * 0.1 * pace;
+    upper.position.y = Math.abs(step) * 0.035 * pace + (breath + 1) * 0.008 * rest;
+    torso.scale.x = 1 + breath * 0.018 * rest;
+    torso.scale.z = 1 + breath * 0.018 * rest;
+
+    // 걸을 때 머리는 몸보다 덜 기울고, 서 있을 때는 천천히 갸웃거린다
+    head.rotation.z = -step * 0.06 * pace + Math.sin(time * 0.8) * 0.11 * rest;
+    head.rotation.y = -Math.cos(stride) * 0.06 * pace + Math.sin(time * 0.47) * 0.16 * rest;
+    head.rotation.x = Math.sin(time * 2.4 - 0.6) * 0.02 * rest;
+
+    for (const { side, mesh } of wings) {
+      const flap = 0.22 + Math.sin(stride * 2) * 0.16 + step * side * 0.14;
+      mesh.rotation.z = side * (WING_REST + flap * pace + breath * 0.045 * rest);
+      mesh.rotation.x = Math.cos(stride) * side * 0.22 * pace;
     }
   }
 
