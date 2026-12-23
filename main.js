@@ -229,6 +229,7 @@ async function start() {
   scene.add(snowfall.flakes);
   const { player, update: movePlayer } = createPlayer(THREE, { grain, reducedMotion });
   scene.add(player);
+  const footsteps = createFootsteps({ toggle: document.querySelector('#sound') });
 
   // ── 키 입력 ──
   const pressed = new Set();
@@ -333,7 +334,8 @@ async function start() {
       player.rotation.y += shortestTurn * smoothing(12, delta);
     }
 
-    movePlayer(walking, delta);
+    const landed = movePlayer(walking, delta);
+    if (landed) footsteps.step(landed, atmosphere.snowing.value);
 
     cameraFocus.lerp(player.position, smoothing(5, delta));
     camera.position.copy(cameraFocus).add(cameraOffset);
@@ -2553,6 +2555,7 @@ function createPlayer(THREE, { grain, reducedMotion }) {
   let time = 0;
   let stride = 0; // 걸음의 어디쯤인지
   let pace = 0; // 0 = 멈춤, 1 = 걷는 중. 두 동작이 뚝 끊기지 않게 서서히 오간다
+  let beat = 0; // 발소리 박자. 움직임 줄이기 설정이어도 걸으면 같은 빠르기로 흐른다
 
   function update(walking, delta) {
     // 움직임 줄이기 설정이면 반듯하게 선 채로 이동만 한다
@@ -2563,6 +2566,16 @@ function createPlayer(THREE, { grain, reducedMotion }) {
     const rest = still ? 0 : 1 - pace;
     const step = Math.sin(stride);
     const breath = Math.sin(time * 2.4);
+
+    // 걸음이 반 바퀴(π)를 넘을 때마다 들려 있던 발이 땅에 닿는다.
+    // 프레임이 늦게 와도 넘은 것을 놓치지 않도록, 이전 박자와 지금 박자를 비교한다.
+    const lastBeat = beat;
+    beat = still ? (walking ? beat + delta * 11 : 0) : stride;
+    const steppedHard = still ? walking : pace > 0.3;
+    let landed = 0; // -1 = 왼발, 1 = 오른발, 0 = 이번 프레임에는 닿지 않음
+    if (steppedHard && Math.floor(beat / Math.PI) > Math.floor(lastBeat / Math.PI)) {
+      landed = Math.floor(lastBeat / Math.PI) % 2 === 0 ? 1 : -1;
+    }
 
     // 한 발을 들어 앞으로 내딛는 동안 다른 발은 땅을 딛고 뒤로 밀린다
     for (const { side, mesh } of feet) {
@@ -2589,9 +2602,125 @@ function createPlayer(THREE, { grain, reducedMotion }) {
       mesh.rotation.z = side * (WING_REST + flap * pace + breath * 0.045 * rest);
       mesh.rotation.x = Math.cos(stride) * side * 0.22 * pace;
     }
+    return landed;
   }
 
   return { player, update };
+}
+
+// ── 눈 밟는 발소리 ──
+// 소리 파일 없이 브라우저가 직접 만든다. 시작할 때 '뽀드득' 네 가지를 한 번만 만들어 두고 번갈아 쓴다.
+// 브라우저는 사람이 화면을 누르거나 키를 치기 전에는 소리를 막으므로, 그 첫 순간에 소리 장치를 연다.
+const FOOTSTEP_VOLUME = 0.5; // 눈밭 한가운데에서의 발소리 크기
+const FOOTSTEP_VOICES = 4; // 동시에 울릴 수 있는 발소리 수
+
+function createFootsteps({ toggle }) {
+  const STORAGE_KEY = 'paperfold-sound';
+  let enabled = localStorage.getItem(STORAGE_KEY) !== 'off';
+  let audio = null;
+  let output = null;
+  let takes = [];
+  let lastTake = -1;
+  let voices = 0;
+
+  // 눈을 밟으면 얼음 알갱이 수백 개가 잇달아 부서지며 '뽀드득' 하고, 밑에서는 눈이 눌리며 '푹' 한다
+  function makeTake(rate, seed) {
+    let random = seed;
+    const next = () => {
+      random = (random * 16807) % 2147483647;
+      return random / 2147483647;
+    };
+    const length = Math.floor(rate * 0.2);
+    const data = new Float32Array(length);
+    // 부서지는 알갱이: 밟는 순간 몰렸다가 차츰 줄어드는 작은 딸깍임들
+    for (let t = 0; t < 0.17; t += (0.4 + next()) / 1300) {
+      const crowd = Math.min(t / 0.012, 1) * Math.exp(-t / 0.055);
+      if (next() > crowd * 1.15) continue;
+      const start = Math.floor(t * rate);
+      const size = Math.floor(rate * (0.0006 + next() * 0.0018));
+      const loud = (0.35 + next() * 0.65) * (next() < 0.5 ? -1 : 1);
+      let smooth = 0;
+      for (let i = 0; i < size && start + i < length; i++) {
+        smooth += ((next() * 2 - 1) - smooth) * 0.55; // 너무 날카롭지 않게 살짝 무디게 한다
+        data[start + i] += smooth * loud * Math.exp(-i / (size * 0.3));
+      }
+    }
+    // 눌리는 눈: 낮고 둔한 소리
+    let low = 0;
+    for (let i = 0; i < length; i++) {
+      const t = i / rate;
+      low += ((next() * 2 - 1) - low) * 0.04;
+      data[i] += low * 2.2 * Math.min(t / 0.006, 1) * Math.exp(-t / 0.04);
+    }
+    // 가장 큰 곳을 맞추고, 끝을 부드럽게 줄여 딸깍 끊기지 않게 한다
+    const peak = data.reduce((most, value) => Math.max(most, Math.abs(value)), 0) || 1;
+    for (let i = 0; i < length; i++) {
+      data[i] = (data[i] / peak) * Math.min((length - i) / (rate * 0.02), 1);
+    }
+    const buffer = audio.createBuffer(1, length, rate);
+    buffer.copyToChannel(data, 0);
+    return buffer;
+  }
+
+  function open() {
+    if (audio || !enabled) {
+      if (audio && enabled && audio.state === 'suspended' && !document.hidden) audio.resume();
+      return;
+    }
+    audio = new AudioContext();
+    output = audio.createGain();
+    output.gain.value = FOOTSTEP_VOLUME;
+    output.connect(audio.destination);
+    takes = [11, 23, 37, 53].map((seed) => makeTake(audio.sampleRate, seed));
+  }
+
+  function show() {
+    toggle.setAttribute('aria-pressed', String(enabled));
+  }
+  show();
+  toggle.addEventListener('click', () => {
+    enabled = !enabled;
+    localStorage.setItem(STORAGE_KEY, enabled ? 'on' : 'off');
+    show();
+    if (enabled) open();
+    else audio?.suspend();
+  });
+  // 사람이 처음 조작한 순간에 소리 장치를 연다. 폰은 손가락을 댈 때가 아니라 뗄 때를 조작으로 쳐서,
+  // 처음 끌어서 걷는 동안은 조용하다가 손을 한 번 떼면 그다음부터 들린다.
+  for (const type of ['pointerdown', 'pointerup', 'keydown']) window.addEventListener(type, open, { capture: true });
+  // 다른 탭으로 가면 소리 장치를 쉬게 하고, 돌아와도 지난 발소리를 몰아서 내지 않는다
+  document.addEventListener('visibilitychange', () => {
+    if (!audio || !enabled) return;
+    if (document.hidden) audio.suspend();
+    else audio.resume();
+  });
+
+  // side: -1 = 왼발, 1 = 오른발. snow: 눈밭에 들어온 정도(0~1)
+  function step(side, snow) {
+    if (!audio || !enabled || audio.state !== 'running' || snow < 0.05 || voices >= FOOTSTEP_VOICES) return;
+    // 바로 앞과 같은 소리는 피해서 고른다
+    let take = Math.floor(Math.random() * (takes.length - 1));
+    if (take >= lastTake) take += 1;
+    lastTake = take;
+    const source = audio.createBufferSource();
+    source.buffer = takes[take];
+    source.playbackRate.value = 0.9 + Math.random() * 0.2;
+    const gain = audio.createGain();
+    gain.gain.value = snow * snow * (0.8 + Math.random() * 0.2);
+    const pan = audio.createStereoPanner();
+    pan.pan.value = side * 0.12; // 왼발·오른발 소리가 아주 조금 좌우로 갈린다
+    source.connect(gain).connect(pan).connect(output);
+    voices += 1;
+    source.addEventListener('ended', () => {
+      voices -= 1;
+      source.disconnect();
+      gain.disconnect();
+      pan.disconnect();
+    });
+    source.start();
+  }
+
+  return { step };
 }
 
 start().catch((error) => {
