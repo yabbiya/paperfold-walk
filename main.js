@@ -2869,6 +2869,12 @@ function createPlayer(THREE, { grain, reducedMotion, kit }) {
       landed = Math.floor(lastBeat / Math.PI) % 2 === 0 ? 1 : -1;
     }
 
+    // 네 발 친구는 동물마다 다른 걸음새를 스스로 움직인다 (buildCritter의 move)
+    if (hero.move) {
+      const own = hero.move({ time, stride, pace, rest, breath, still, delta });
+      return own ?? landed;
+    }
+
     const { upper, torso, head, arms, feet, footFront, bounce } = hero;
     // 한 발을 들어 앞으로 내딛는 동안 다른 발은 땅을 딛고 뒤로 밀린다
     for (const { side, mesh } of feet) {
@@ -2878,15 +2884,8 @@ function createPlayer(THREE, { grain, reducedMotion, kit }) {
       mesh.rotation.x = -lift * 0.35 * pace;
     }
 
-    // 네 발 친구: 어깨·엉덩이를 축으로 다리를 앞뒤로 흔든다
-    for (const { side, front, mesh } of hero.legs ?? []) {
-      const phase = hero.gait === 'hop' ? (front ? 0 : Math.PI) : (side < 0) === front ? 0 : Math.PI;
-      mesh.rotation.x = Math.sin(stride + phase) * (hero.gait === 'hop' ? 0.75 : 0.6) * pace;
-    }
-    if (hero.gait === 'hop') upper.rotation.x = -Math.sin(stride) * 0.09 * pace;
-
     // 몸은 딛고 있는 발 쪽으로 기울며 뒤뚱거리고, 걸음마다 통통 튄다
-    upper.rotation.z = step * 0.13 * (hero.sway ?? 1) * pace;
+    upper.rotation.z = step * 0.13 * pace;
     upper.rotation.y = Math.cos(stride) * 0.1 * pace;
     upper.position.y = Math.abs(step) * bounce * pace + (breath + 1) * 0.008 * rest;
     torso.scale.x = 1 + breath * 0.018 * rest;
@@ -3107,7 +3106,7 @@ function buildCritter(THREE, kit, look) {
   const legs = [
     [-1, true], [1, true], [-1, false], [1, false],
   ].map(([side, front]) => {
-    const mesh = part(legShape, root, [side * 0.15, 0.29, front ? 0.24 : -0.22]);
+    const mesh = part(legShape, upper, [side * 0.15, 0.29, front ? 0.24 : -0.22]);
     if (!front && look.ears === 'tall') mesh.scale.set(1.25, 1, 1.6);
     return { side, front, mesh };
   });
@@ -3189,16 +3188,86 @@ function buildCritter(THREE, kit, look) {
     tail.rotation.x = tail.userData.lean;
   }
 
+  // ── 걸음새: 동물마다 실제처럼 ──
+  // 강아지: 대각선 두 발씩 종종걸음(트롯). 몸은 좌우로 뒤뚱이지 않고 위아래로만 가볍게 튀며, 발을 들 때 무릎을 접듯 다리가 짧아진다.
+  // 토끼: 뒷발로 박차 공중에 떴다가 앞발부터 내려앉고, 뒷발을 앞으로 모아 다시 웅크린다. 뜰 때는 코가 들리고 내려앉을 때는 숙여진다.
+  // 다람쥐: 토끼처럼 튀어 나가되 더 빠르고 낮게, 몸을 쭉 늘였다 오므리며 꼬리를 물결처럼 흔든다.
+  const gait = look.ears === 'tall' ? 'hop' : look.tail === 'curl' ? 'bound' : 'trot';
+  const GAIT = {
+    trot: { rate: 1.35 },
+    hop: { rate: 0.62, height: 0.24, pitch: 0.32, back: 0.85, front: 0.75 },
+    bound: { rate: 0.95, height: 0.12, pitch: 0.22, back: 0.9, front: 0.8 },
+  }[gait];
+  const TAU = Math.PI * 2;
+  let lastCycle = 0;
+  let landingSide = 1;
+  let air = 0; // 공중에 뜬 정도 (0~1). 귀와 꼬리가 따라 움직인다
+
+  function move({ time, stride, pace, rest, breath, still }) {
+    const cycle = stride * GAIT.rate; // 이 동물의 걸음 한 바퀴가 2π
+    let landed;
+    if (gait === 'trot') {
+      air = 0;
+      for (const { side, front, mesh } of legs) {
+        const phase = cycle + ((side < 0) === front ? 0 : Math.PI);
+        // 앞으로 내딛는 동안(스윙)은 발을 들어 다리가 짧아지고, 땅을 딛는 동안은 쭉 펴진 채 뒤로 민다
+        const swing = Math.max(Math.cos(phase), 0);
+        mesh.rotation.x = -Math.sin(phase) * 0.55 * pace;
+        mesh.scale.y = 1 - swing * 0.32 * pace;
+      }
+      // 한 바퀴에 두 번(대각선 두 쌍이 번갈아 디딜 때마다) 통통
+      upper.position.y = (1 - Math.cos(cycle * 2)) * 0.02 * pace + (breath + 1) * 0.006 * rest;
+      upper.rotation.x = Math.sin(cycle * 2) * 0.03 * pace;
+      upper.rotation.z = 0;
+      head.rotation.x = -Math.sin(cycle * 2 + 0.6) * 0.07 * pace;
+    } else {
+      // t: 한 번 뛰는 동안의 위치 (0 = 박차기, 0~0.5 공중, 약 0.45 앞발 착지, 0.5~1 뒷발을 모으며 웅크림)
+      const t = ((cycle / TAU) % 1 + 1) % 1;
+      air = Math.max(Math.sin(t * TAU), 0) * pace;
+      upper.position.y = air * GAIT.height + (breath + 1) * 0.006 * rest;
+      // 뜰 때 코가 들리고(-) 내려앉을 때 숙여진다(+)
+      upper.rotation.x = -Math.cos(t * TAU) * GAIT.pitch * pace;
+      upper.rotation.z = 0;
+      const backAngle = Math.cos((t - 0.12) * TAU) * GAIT.back; // + = 뒤로 쭉 뻗음 (박차기), - = 배 밑으로 모음
+      const frontAngle = -Math.sin(t * TAU) * GAIT.front; // - = 앞으로 뻗어 내려앉을 자리를 찾음
+      for (const { front, mesh } of legs) {
+        mesh.rotation.x = (front ? frontAngle : backAngle) * pace;
+        // 웅크릴 때(뒷발을 모을 때) 다리가 접힌다
+        mesh.scale.y = 1 - (front ? 0 : Math.max(-backAngle, 0) * 0.35) * pace;
+      }
+      if (gait === 'bound') torso.scale.z = 1 + (air - 0.3) * 0.16 * pace; // 공중에서는 몸을 쭉 늘인다
+      head.rotation.x = Math.cos(t * TAU) * GAIT.pitch * 0.6 * pace; // 머리는 몸보다 덜 끄덕여 앞을 본다
+      // 앞발이 땅에 닿는 순간에 발소리
+      const lastT = ((lastCycle / TAU) % 1 + 1) % 1;
+      if (pace > 0.3 && lastT < 0.45 && t >= 0.45 && cycle > lastCycle) {
+        landingSide = -landingSide;
+        landed = landingSide;
+      } else {
+        landed = 0;
+      }
+      // 움직임 줄이기 설정이면 몸은 가만히 미끄러지므로, 발소리는 기본 박자를 따른다
+      if (still) landed = undefined;
+    }
+    lastCycle = cycle;
+    torso.scale.x = 1 + breath * 0.018 * rest;
+    head.rotation.z = Math.sin(time * 0.8) * 0.1 * rest;
+    head.rotation.y = Math.sin(time * 0.47) * 0.16 * rest;
+    animate({ time, cycle, pace, rest, breath, still });
+    return landed;
+  }
+
   // 귀, 꼬리, 목도리 자락의 움직임
-  function animate({ time, stride, step, pace, rest, breath, still }) {
+  function animate({ time, cycle, pace, rest, breath, still }) {
+    const bob = Math.abs(Math.sin(cycle * 2));
     for (const { side, mesh } of ears) {
       const [rx, ry, rz] = mesh.userData.rest;
       if (look.ears === 'floppy') {
-        // 걸을 때 팔랑팔랑 바깥으로 젖혀진다
-        mesh.rotation.z = rz + side * (Math.abs(step) * 0.35 * pace + Math.sin(time * 1.7 + side) * 0.05 * rest);
+        // 종종걸음마다 귀가 팔랑팔랑 들썩인다
+        mesh.rotation.z = rz + side * (bob * 0.4 * pace + Math.sin(time * 1.7 + side) * 0.05 * rest);
       } else {
-        mesh.rotation.x = rx - Math.abs(step) * 0.16 * pace + Math.sin(time * 1.3 + side) * 0.04 * rest;
-        mesh.rotation.z = rz + Math.sin(stride + side) * 0.05 * pace;
+        // 뛰어오르면 바람에 귀가 뒤로 젖혀진다
+        mesh.rotation.x = rx - air * 0.55 + Math.sin(time * 1.3 + side) * 0.04 * rest;
+        mesh.rotation.z = rz;
       }
       mesh.rotation.y = ry;
     }
@@ -3207,21 +3276,21 @@ function buildCritter(THREE, kit, look) {
         // 강아지 꼬리는 늘 살랑거리고, 걸을 때는 더 빠르고 크게 흔든다
         tail.rotation.z = Math.sin(time * (8 + pace * 10)) * (0.3 + pace * 0.25);
       } else if (look.tail === 'curl') {
-        tail.rotation.z = Math.sin(stride) * 0.1 * pace + Math.sin(time * 1.2) * 0.05 * rest;
-        tail.rotation.x = tail.userData.lean - Math.abs(step) * 0.1 * pace + breath * 0.02 * rest;
+        // 다람쥐 꼬리는 뛸 때 물결치듯 위아래로 출렁인다
+        tail.rotation.x = tail.userData.lean + Math.sin(cycle - 1.2) * 0.28 * pace + breath * 0.03 * rest;
+        tail.rotation.z = Math.sin(time * 1.2) * 0.06 * rest;
       } else {
-        tail.position.y = 0.48 + Math.abs(step) * 0.02 * pace;
+        tail.position.y = 0.48 + air * 0.03;
       }
     }
     for (const scarfTail of scarfTails) {
-      scarfTail.rotation.x = -0.25 - Math.abs(Math.sin(stride * 0.5)) * 0.35 * pace;
-      scarfTail.rotation.z = scarfTail.userData.lean + Math.sin(stride) * 0.1 * pace;
+      // 목도리 자락은 몸이 뜰 때 뒤로 날린다
+      scarfTail.rotation.x = -0.25 - (air * 0.6 + bob * 0.2) * pace;
+      scarfTail.rotation.z = scarfTail.userData.lean + Math.sin(cycle) * 0.08 * pace;
     }
   }
 
-  // 토끼는 앞발 둘, 뒷발 둘을 함께 내딛어 깡충깡충, 강아지·다람쥐는 대각선 두 발씩 번갈아 종종 걷는다
-  const gait = look.ears === 'tall' ? 'hop' : 'trot';
-  return { root, upper, torso, head, arms: [], feet: [], legs, gait, footFront: 0, bounce: gait === 'hop' ? 0.07 : 0.035, sway: 0.3, wings: false, animate };
+  return { root, upper, torso, head, arms: [], feet: [], legs, move };
 }
 
 // ── 악당: 심술 까마귀 ──
