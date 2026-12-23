@@ -2447,22 +2447,29 @@ function createPlayer(THREE, { grain, reducedMotion }) {
   const upper = new THREE.Group(); // 뒤뚱거리는 윗몸. 발은 땅을 딛고 있도록 따로 둔다
   player.add(upper);
 
-  // 몸통: 공처럼 둥글고 통통한 달걀꼴. 앞은 크림색 배, 옆과 뒤는 남색이다.
-  // 층마다 [높이, 좌우 반지름, 앞 반지름, 뒤 반지름]이고, 앞(0도)에서 뒤(180도)로 돌며 꼭짓점을 찍는다.
-  const layers = [
-    [0.04, 0.23, 0.2, 0.21], [0.14, 0.37, 0.34, 0.33], [0.29, 0.43, 0.4, 0.38], [0.45, 0.39, 0.355, 0.34], [0.61, 0.3, 0.26, 0.26],
-  ];
-  const turns = [0, 28, 55, 95, 138, 180].map(THREE.MathUtils.degToRad);
+  // 몸통: 키보다 옆으로 넓은 공. 앞은 크림색 배, 옆과 뒤는 남색이다.
+  // 공의 위도(아래 -78도 ~ 위 78도)마다 한 층씩, 앞(0도)에서 뒤(180도)로 돌며 꼭짓점을 찍는다.
+  // 배 쪽은 동그란 공 그대로 두어 얼굴을 가리지 않고, 옆구리와 등 쪽은 머리 높이까지 봉긋하게 채워
+  // 뒤에서 봐도 머리와 몸이 목 없이 한 덩어리로 이어지게 한다.
+  const BODY_MIDDLE = 0.33; // 공의 가운데 높이
+  const BODY_WIDE = 0.46; // 가장 넓은 곳의 반지름
+  const BODY_TALL = 0.335; // 가운데에서 아래 끝, 배 쪽 위 끝까지
+  const BACK_TALL = 0.42; // 등 쪽은 가운데에서 위 끝까지 이만큼 올라온다
+  const latitudes = [-78, -50, -22, 8, 37, 60, 78].map(THREE.MathUtils.degToRad);
+  const turns = [0, 26, 52, 78, 104, 130, 155, 180].map(THREE.MathUtils.degToRad);
   const columns = turns.length;
-  const bodyPoints = layers.flatMap(([y, side, front, back], layer) =>
+  const bodyPoints = latitudes.flatMap((latitude, layer) =>
     turns.map((turn, i) => {
       // 배 한가운데의 꼭짓점은 층마다 좌우로 어긋나게 두어, 면이 바둑판처럼 가지런해지지 않게 한다
       const angle = i === 1 ? turn + (layer % 2 === 0 ? 0.24 : -0.24) : turn;
-      return [side * Math.sin(angle), y, Math.cos(angle) * (Math.cos(angle) > 0 ? front : back)];
+      const back = latitude > 0 ? Math.min(1 - Math.cos(turn), 1) : 0; // 0 = 배 쪽, 1 = 옆구리와 등 쪽
+      const y = BODY_MIDDLE + Math.sin(latitude) * (latitude > 0 ? BODY_TALL + (BACK_TALL - BODY_TALL) * back : BODY_TALL);
+      const round = BODY_WIDE * Math.cos(latitude) ** (1 - 0.55 * back);
+      return [round * Math.sin(angle), y, round * Math.cos(angle) * 0.95];
     }),
   );
-  const bodyFaces = [[NAVY, ...turns.keys()], [NAVY, ...turns.map((_, i) => (layers.length - 1) * columns + i)]];
-  for (let layer = 0; layer < layers.length - 1; layer++) {
+  const bodyFaces = [[NAVY, ...turns.keys()], [NAVY, ...turns.map((_, i) => (latitudes.length - 1) * columns + i)]];
+  for (let layer = 0; layer < latitudes.length - 1; layer++) {
     for (let i = 0; i < columns - 1; i++) {
       const corner = layer * columns + i;
       const [low, lowNext, high, highNext] = [corner, corner + 1, corner + columns, corner + columns + 1];
@@ -2490,7 +2497,7 @@ function createPlayer(THREE, { grain, reducedMotion }) {
         [0, -0.2, 0.23], [0.2, -0.2, 0.16], [0.28, -0.2, -0.04], [0, -0.2, -0.25], // 0~3 턱
         [0, -0.05, 0.31], [0.29, -0.06, 0.15], [0.36, -0.03, -0.05], [0.21, -0.02, -0.28], [0, -0.02, -0.32], // 4~8 볼
         [0.07, 0.13, 0.285], [0.235, 0.14, 0.185], [0.32, 0.13, -0.01], [0.19, 0.15, -0.24], [0, 0.15, -0.28], // 9~13 이마
-        [0, 0.15, 0.3], [0.15, 0.255, 0.12], [0.14, 0.255, -0.12], [0, 0.285, 0.12], [0, 0.28, -0.13], // 14~18 정수리
+        [0, 0.15, 0.3], [0.17, 0.27, 0.11], [0.16, 0.27, -0.12], [0, 0.315, 0.11], [0, 0.31, -0.13], // 14~18 볼록한 정수리
       ],
       [
         [CREAM, 0, 1, 4], [CREAM, 1, 5, 4], [CREAM, 4, 5, 10], [CREAM, 4, 10, 9],
@@ -2510,7 +2517,7 @@ function createPlayer(THREE, { grain, reducedMotion }) {
       button(side * 0.165, 0.042, 0.203, 0.062, INK),
       button(side * 0.165 + 0.015, 0.066, 0.254, 0.015, '#ffffff'),
     ]),
-  ), upper, [0, 0.76, 0]);
+  ), upper, [0, 0.66, 0]); // 머리를 몸에 반쯤 파묻어 목 없이 한 덩어리의 공처럼 보이게 한다
 
   // 날개: 어깨에 매달린 납작한 종이. 끝으로 갈수록 좁아진다.
   const wings = [-1, 1].map((side) => {
@@ -2524,7 +2531,7 @@ function createPlayer(THREE, { grain, reducedMotion }) {
           [NAVY, 0, 1, 2, 4], [FOLD, 2, 3, 4], [FOLD, 5, 6, 7, 9], [NAVY, 7, 8, 9],
           ...[0, 1, 2, 3, 4].map((i) => [FOLD, i, (i + 1) % 5, ((i + 1) % 5) + 5, i + 5]),
         ],
-      }), upper, [side * 0.27, 0.53, -0.01]),
+      }), upper, [side * 0.36, 0.5, -0.01]),
     };
   });
 
