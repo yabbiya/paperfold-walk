@@ -11,6 +11,8 @@
       background: #e6dcc6;
       color: #55504a;
       font-family: system-ui, sans-serif;
+      /* 한글 낱말이 줄 끝에서 반으로 갈리지 않게 한다 */
+      word-break: keep-all;
     }
 
     #scene {
@@ -26,7 +28,7 @@
 
     #help {
       position: fixed;
-      inset-block-end: 1.5rem;
+      inset-block-end: max(1.5rem, env(safe-area-inset-bottom));
       inset-inline: 1rem;
       margin: 0;
       text-align: center;
@@ -36,41 +38,336 @@
       pointer-events: none;
     }
 
-    /* 소리 켜기·끄기. 종이 조각처럼 화면 오른쪽 위에 붙인다 */
-    #sound {
+    /* ── 화면 위 안내판: 왼쪽은 산 정상까지의 거리, 오른쪽은 버튼 ── */
+    #hud {
       position: fixed;
       inset-block-start: max(0.75rem, env(safe-area-inset-top));
-      inset-inline-end: max(0.75rem, env(safe-area-inset-right));
+      inset-inline: max(0.75rem, env(safe-area-inset-left)) max(0.75rem, env(safe-area-inset-right));
       display: flex;
-      align-items: center;
-      gap: 0.35rem;
-      min-block-size: 2.75rem;
-      min-inline-size: 2.75rem;
-      padding-inline: 0.8rem;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.5rem;
+      pointer-events: none;
+    }
+
+    .paper {
       border: 1px solid #d6c9ad;
       border-radius: 999px;
       background: #fbf4e2e6;
       color: #3a3630;
-      font: inherit;
-      font-size: 0.9375rem;
       box-shadow: 0 1px 3px #5a4a3033;
-      cursor: pointer;
     }
 
-    #sound:focus-visible {
+    #goal {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      min-inline-size: 0;
+      padding: 0.35rem 0.9rem 0.35rem 0.4rem;
+      font-size: 0.9375rem;
+    }
+
+    /* 산 정상 쪽을 가리키는 나침반. 위가 기본 방향이고 script가 돌린다 */
+    #compass {
+      flex: none;
+      inline-size: 2rem;
+      block-size: 2rem;
+    }
+
+    .goal-text {
+      display: grid;
+      gap: 0.25rem;
+      min-inline-size: 0;
+    }
+
+    #goal-label {
+      white-space: nowrap;
+    }
+
+    #goal-count {
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 진행 바: 종이색 홈에 노란 띠가 차오른다 */
+    #goal-progress {
+      appearance: none;
+      border: 0 solid;
+      overflow: clip;
+      inline-size: 8rem;
+      max-inline-size: 100%;
+      block-size: 0.5rem;
+      border-radius: 1e5px;
+      background: #e3d6b8;
+      box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12);
+    }
+
+    #goal-progress::-webkit-progress-bar {
+      background: transparent;
+    }
+
+    #goal-progress::-webkit-progress-value {
+      background: #e9a23b;
+      border-radius: 1e5px;
+      transition: inline-size 0.3s;
+    }
+
+    #goal-progress::-moz-progress-bar {
+      background: #e9a23b;
+      border-radius: 1e5px;
+    }
+
+    .buttons {
+      display: flex;
+      gap: 0.5rem;
+    }
+
+    .round-button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
+      min-block-size: 2.75rem;
+      min-inline-size: 2.75rem;
+      padding-inline: 0.8rem;
+      font: inherit;
+      font-size: 0.9375rem;
+      cursor: pointer;
+      pointer-events: auto;
+    }
+
+    .round-button:focus-visible,
+    dialog button:focus-visible,
+    .card:has(input:focus-visible) {
       outline: 3px solid #3a4b74;
       outline-offset: 2px;
     }
 
-    #sound svg {
+    .round-button svg {
       inline-size: 1.25rem;
       block-size: 1.25rem;
+    }
+
+    #hero-emoji {
+      font-size: 1.25rem;
+      line-height: 1;
     }
 
     /* 꺼졌을 때는 소리 물결 대신 빗금을 보여 준다 */
     #sound[aria-pressed="true"] .off,
     #sound[aria-pressed="false"] .on {
       display: none;
+    }
+
+    /* 좁은 폰에서는 버튼 글자를 숨기고 그림만 남긴다. 화면 읽기 프로그램에는 그대로 읽힌다 */
+    @media (width < 30rem) {
+      .round-button .label {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+
+      .round-button {
+        padding-inline: 0.5rem;
+      }
+
+      #goal-progress {
+        inline-size: 6rem;
+      }
+    }
+
+    /* ── 까마귀가 가까이 오면 화면 가장자리가 은은하게 붉어지고, 오는 쪽에 화살표가 뜬다 ── */
+    #danger {
+      position: fixed;
+      inset: 0;
+      opacity: 0;
+      box-shadow: inset 0 0 4rem 1rem #e2383fa6;
+      pointer-events: none;
+    }
+
+    #danger-arrow {
+      position: fixed;
+      inset-block-start: 0;
+      inset-inline-start: 0;
+      inline-size: 3rem;
+      block-size: 3rem;
+      margin: -1.5rem 0 0 -1.5rem;
+      pointer-events: none;
+    }
+
+    #danger-arrow[hidden] {
+      display: none;
+    }
+
+    #danger-arrow svg {
+      inline-size: 100%;
+      block-size: 100%;
+      filter: drop-shadow(0 1px 2px #5a1a1a66);
+    }
+
+    /* ── 창: 주인공 고르기, 잡힘, 도착 ── */
+    dialog {
+      box-sizing: border-box;
+      inline-size: min(32rem, calc(100vw - 1.5rem));
+      max-block-size: calc(100dvh - 1.5rem);
+      padding: 1.25rem;
+      border: 2px solid #d6c9ad;
+      border-radius: 1.5rem;
+      background: #fbf4e2;
+      color: #3a3630;
+      box-shadow: 0 0.75rem 2rem #5a4a3055;
+      text-align: center;
+    }
+
+    dialog:modal {
+      overscroll-behavior: contain;
+    }
+
+    dialog::backdrop {
+      overflow: hidden;
+      overscroll-behavior: contain;
+      background: #3a36304d;
+    }
+
+    /* 도착 창 뒤로 꽃가루가 잘 보이게 배경을 덜 어둡게 한다 */
+    #won::backdrop {
+      background: #fbf4e21a;
+    }
+
+    dialog h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.5rem;
+      line-height: 1.3;
+    }
+
+    dialog p {
+      margin: 0 0 1rem;
+    }
+
+    .big-emoji {
+      margin: 0;
+      font-size: 3rem;
+      line-height: 1.2;
+    }
+
+    fieldset {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.75rem;
+      margin: 0 0 1rem;
+      padding: 0;
+      border: 0;
+    }
+
+    .visually-hidden {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    /* 주인공 카드: 고르면 테두리가 진해지고 살짝 떠오른다 */
+    .card {
+      position: relative;
+      display: grid;
+      justify-items: center;
+      gap: 0.3rem;
+      padding: 0.85rem 0.5rem 0.75rem;
+      border: 2px solid #e3d6b8;
+      border-radius: 1rem;
+      background: #fffaf0;
+      cursor: pointer;
+      transition: translate 0.15s, border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .card input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .card:has(input:checked) {
+      border-color: #3a4b74;
+      box-shadow: 0 4px 0 #3a4b7433;
+      translate: 0 -2px;
+    }
+
+    .card .emoji {
+      font-size: 2.5rem;
+      line-height: 1.1;
+    }
+
+    .card .name {
+      font-size: 1.125rem;
+      font-weight: 700;
+    }
+
+    .chips {
+      display: flex;
+      gap: 0.25rem;
+    }
+
+    .chips i {
+      inline-size: 1rem;
+      block-size: 1rem;
+      border: 1px solid #0000001f;
+      border-radius: 0.25rem;
+      background: var(--chip);
+      rotate: -6deg;
+    }
+
+    .chips i:nth-child(2) {
+      rotate: 5deg;
+    }
+
+    .card .trait {
+      font-size: 0.875rem;
+      color: #6a6258;
+    }
+
+    .actions {
+      display: grid;
+      gap: 0.6rem;
+    }
+
+    dialog button {
+      min-block-size: 3rem;
+      padding: 0.5rem 1rem;
+      border: 2px solid #d6c9ad;
+      border-radius: 999px;
+      background: #fffaf0;
+      color: #3a3630;
+      font: inherit;
+      font-size: 1.0625rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    dialog button.primary {
+      min-block-size: 3.75rem;
+      border-color: #c9781f;
+      background: #f3a43a;
+      color: #2e2516;
+      font-size: 1.375rem;
+      box-shadow: 0 4px 0 #c9781f;
+    }
+
+    .hint {
+      margin: 0.75rem 0 0;
+      font-size: 0.875rem;
+      color: #6a6258;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .card,
+      #goal-progress::-webkit-progress-value {
+        transition: none;
+      }
     }
 
     #error {
@@ -84,17 +381,109 @@
   </style>
 </head>
 <body>
-  <canvas id="scene" role="img" aria-label="사막, 눈밭, 꽃밭, 소나무 숲으로 이어지는 종이 지형 위를 종이접기 아기 펭귄이 걷는 3D 화면"></canvas>
-  <button id="sound" type="button" aria-pressed="true">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor" />
-      <path class="on" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" />
-      <path class="off" d="M16 9l5 6M21 9l-5 6" />
+  <canvas id="scene" role="img" aria-label="사막, 눈밭, 꽃밭, 소나무 숲으로 이어지는 종이 지형 위를 고른 종이접기 친구가 걸어 산 정상으로 가고, 심술 까마귀가 뒤에서 쫓아오는 3D 화면"></canvas>
+
+  <div id="danger" aria-hidden="true"></div>
+  <div id="danger-arrow" hidden aria-hidden="true">
+    <svg viewBox="0 0 48 48">
+      <circle cx="24" cy="24" r="21" fill="#fbf4e2" stroke="#d8383a" stroke-width="3" />
+      <path d="M14 17h12v-7l14 14-14 14v-7H14z" fill="#d8383a" />
     </svg>
-    발소리
-  </button>
-  <p id="help">PC는 W A S D, 폰은 화면을 끌어서 걸어 보세요</p>
+  </div>
+
+  <header id="hud">
+    <div id="goal" class="paper">
+      <svg id="compass" viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="16" r="14.5" fill="#fffaf0" stroke="#d6c9ad" />
+        <path d="M16 4l6 13h-12z" fill="#ef5a4d" />
+        <path d="M16 28l-6-11h12z" fill="#c9bfae" />
+      </svg>
+      <div class="goal-text">
+        <span id="goal-label">⛰️ 산 정상까지 <span id="goal-count">45</span>칸</span>
+        <progress id="goal-progress" max="100" value="0" aria-labelledby="goal-label"></progress>
+      </div>
+    </div>
+    <div class="buttons">
+      <button id="hero-button" class="round-button paper" type="button" aria-haspopup="dialog">
+        <span id="hero-emoji" aria-hidden="true">🐧</span>
+        <span class="label">주인공</span>
+      </button>
+      <button id="sound" class="round-button paper" type="button" aria-pressed="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor" />
+          <path class="on" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" />
+          <path class="off" d="M16 9l5 6M21 9l-5 6" />
+        </svg>
+        <span class="label">발소리</span>
+      </button>
+    </div>
+  </header>
+
+  <p id="help">PC는 방향키나 W A S D, 폰은 화면을 끌어서 걸어요</p>
   <p id="error" role="alert"></p>
+
+  <dialog id="pick" aria-labelledby="pick-title">
+    <form method="dialog">
+      <h1 id="pick-title">누구랑 산책할까?</h1>
+      <p>심술 까마귀를 피해 저 멀리 산 정상까지 가 보자!</p>
+      <fieldset>
+        <legend class="visually-hidden">주인공</legend>
+        <label class="card">
+          <input type="radio" name="hero" value="penguin" checked>
+          <span class="emoji" aria-hidden="true">🐧</span>
+          <span class="name">펭귄</span>
+          <span class="chips" aria-hidden="true"><i style="--chip: #3a4b74"></i><i style="--chip: #f2eadf"></i><i style="--chip: #f2a93b"></i></span>
+          <span class="trait">동글동글 뒤뚱뒤뚱</span>
+        </label>
+        <label class="card">
+          <input type="radio" name="hero" value="rabbit">
+          <span class="emoji" aria-hidden="true">🐰</span>
+          <span class="name">토끼</span>
+          <span class="chips" aria-hidden="true"><i style="--chip: #f7f1e4"></i><i style="--chip: #f4a7b9"></i><i style="--chip: #4f8fd6"></i></span>
+          <span class="trait">파란 목도리, 깡충깡충</span>
+        </label>
+        <label class="card">
+          <input type="radio" name="hero" value="dog">
+          <span class="emoji" aria-hidden="true">🐶</span>
+          <span class="name">강아지</span>
+          <span class="chips" aria-hidden="true"><i style="--chip: #dca46a"></i><i style="--chip: #8d5b36"></i><i style="--chip: #d9443a"></i></span>
+          <span class="trait">빨간 스카프, 꼬리 살랑</span>
+        </label>
+        <label class="card">
+          <input type="radio" name="hero" value="squirrel">
+          <span class="emoji" aria-hidden="true">🐿️</span>
+          <span class="name">다람쥐</span>
+          <span class="chips" aria-hidden="true"><i style="--chip: #b86b36"></i><i style="--chip: #f3dcbd"></i><i style="--chip: #c97c42"></i></span>
+          <span class="trait">돌돌 말린 큰 꼬리</span>
+        </label>
+      </fieldset>
+      <button class="primary" value="go" autofocus>출발!</button>
+    </form>
+  </dialog>
+
+  <dialog id="caught" aria-labelledby="caught-title">
+    <form method="dialog">
+      <p class="big-emoji" aria-hidden="true">🪶</p>
+      <h1 id="caught-title">악당한테 잡혔어! 다시 도전?</h1>
+      <p>까마귀는 너보다 느려. 멈추지 말고 계속 걸어 봐!</p>
+      <div class="actions">
+        <button class="primary" value="again" autofocus>다시 도전!</button>
+      </div>
+      <p class="hint">Enter나 스페이스를 눌러도 돼요</p>
+    </form>
+  </dialog>
+
+  <dialog id="won" aria-labelledby="won-title">
+    <form method="dialog">
+      <p class="big-emoji" aria-hidden="true">🎉</p>
+      <h1 id="won-title">산 정상 도착! 악당을 따돌렸어!</h1>
+      <p>정말 잘했어!</p>
+      <div class="actions">
+        <button class="primary" value="again" autofocus>같은 캐릭터로 다시</button>
+        <button value="pick">다른 캐릭터 고르기</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- type="module"을 붙이면 더블클릭(file://)으로 열 때 브라우저가 막으므로 일반 스크립트로 둔다 -->
   <script src="main.js" defer></script>

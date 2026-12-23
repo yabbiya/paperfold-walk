@@ -182,7 +182,24 @@ const KEY_DIRECTIONS = {
   KeyS: [0, 1],
   KeyA: [-1, 0],
   KeyD: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
 };
+
+// ── 놀이: 까마귀를 피해 산 정상까지 ──
+const GOAL_X = 0; // 산 정상 골인 지점. 출발점에서 앞(화면 위)으로 45칸
+const GOAL_Z = -45 * PANEL_SIZE;
+const GOAL_REACH = 3.3; // 산 정상의 가운데에서 이 거리 안에 들어오면 도착
+const GOAL_CLEARANCE = 6.5; // 산 정상 둘레에는 큰 소품과 동물을 두지 않는다
+const SUMMIT_POPUP = 40; // 이 거리 안에 들어오면 산 정상이 팝업북처럼 일어선다
+const VILLAIN_DELAY = 3; // 출발하고 이만큼(초) 뒤에 까마귀가 나타난다
+const VILLAIN_SPEED = WALK_SPEED * 0.72; // 까마귀는 주인공의 72% 빠르기로 쫓아온다
+const VILLAIN_SPAWN = 7; // 까마귀가 나타나는 자리 (주인공 뒤쪽으로 이만큼)
+const VILLAIN_CATCH = 0.7; // 까마귀와 주인공의 거리가 이보다 가까우면 잡힌다
+const VILLAIN_WARN = 7; // 까마귀가 이 거리 안에 들어오면 화면 가장자리가 붉어진다
+const VILLAIN_LEASH = 12; // 까마귀가 뒤에서 이보다 멀어지면 화면 밖 가까운 곳으로 다시 데려온다
 
 async function start() {
   const THREE = await import(THREE_URL);
@@ -227,16 +244,130 @@ async function start() {
   scene.add(sunbeams.beams);
   const snowfall = createSnowfall(THREE, { scene, atmosphere, backdrop, reducedMotion });
   scene.add(snowfall.flakes);
-  const { player, update: movePlayer } = createPlayer(THREE, { grain, reducedMotion });
+  const kit = createPaperKit(THREE, grain); // 주인공·까마귀·산 정상이 함께 쓰는 종이 재질과 접는 방법
+  const { player, update: movePlayer, choose: chooseHero } = createPlayer(THREE, { grain, reducedMotion, kit });
   scene.add(player);
+  const villain = createVillain(THREE, kit);
+  villain.group.visible = false;
+  scene.add(villain.group);
+  const summit = createSummit(THREE, kit);
+  summit.group.position.set(GOAL_X, 0, GOAL_Z);
+  scene.add(summit.group);
+  const confetti = createConfetti(THREE);
+  scene.add(confetti.mesh);
   const footsteps = createFootsteps({ toggle: document.querySelector('#sound') });
+
+  // ── 놀이의 진행 ──
+  // ready = 첫 주인공을 고르기 전, playing = 걷는 중, caught = 까마귀에게 잡힘, won = 산 정상 도착
+  let phase = 'ready';
+  let hero = localStorage.getItem('paperfold-hero');
+  if (!(hero in HEROES)) hero = 'penguin';
+  chooseHero(hero);
+  let villainClock = 0; // 출발하고 흐른 시간. VILLAIN_DELAY를 넘으면 까마귀가 나타난다
+  const villainVelocity = new THREE.Vector3();
+  const villainLast = new THREE.Vector3(); // 지난 프레임의 까마귀 자리. 막혔는지 알아보는 데 쓴다
+  let villainStuck = 0; // 쫓아가려는데 거의 못 움직인 시간
+  let detourTime = 0; // 막혀서 옆으로 돌아가는 남은 시간
+  let detourSide = 1;
+  let celebrate = 0; // 도착하고 축하 창이 뜨기까지 남은 시간
+
+  const hud = createHud({
+    onOpen() {
+      // 창이 떠 있는 동안 눌려 있던 키나 손가락 때문에 혼자 걷지 않게 한다
+      pressed.clear();
+      resetDrag();
+    },
+    onPick(kind) {
+      hero = kind in HEROES ? kind : 'penguin';
+      chooseHero(hero);
+      hud.setHero(hero);
+      localStorage.setItem('paperfold-hero', hero);
+      // 걷던 중에 바꾸면 그 자리에서 이어 걷고, 처음이거나 끝난 뒤라면 출발점에서 새로 시작한다
+      if (phase !== 'playing') restart();
+    },
+    onAgain: restart,
+  });
+  hud.setHero(hero);
+
+  function restart() {
+    player.position.set(0, 0, 0);
+    player.rotation.y = 0;
+    velocity.set(0, 0, 0);
+    cameraFocus.copy(player.position);
+    villain.group.visible = false;
+    villainVelocity.set(0, 0, 0);
+    villainClock = 0;
+    villainStuck = 0;
+    detourTime = 0;
+    celebrate = 0;
+    confetti.clear();
+    phase = 'playing';
+  }
+
+  // 까마귀가 주인공을 향해 통통 뛰어간다. 나무나 바위에 막히면 잠깐 옆으로 돌아서 비켜 간다.
+  function chase(delta, still) {
+    const at = villain.group.position;
+    if (!villain.group.visible) {
+      villainClock += delta;
+      if (villainClock < VILLAIN_DELAY) return Infinity;
+      // 주인공 뒤쪽(화면 아래 바깥)에서 나타난다
+      at.set(player.position.x, 0, player.position.z + VILLAIN_SPAWN);
+      villain.group.rotation.y = Math.PI;
+      villainVelocity.set(0, 0, 0);
+      villain.group.visible = true;
+    }
+    let dx = player.position.x - at.x;
+    let dz = player.position.z - at.z;
+    let distance = Math.hypot(dx, dz);
+    // 뒤에 너무 처지면 화면 밖 가까운 곳으로 다시 데려와, 멈춰 서면 언제든 따라잡히게 한다
+    if (distance > VILLAIN_LEASH && (at.z > player.position.z || distance > VILLAIN_LEASH * 2)) {
+      at.set(player.position.x, 0, player.position.z + VILLAIN_SPAWN + 2);
+      villainVelocity.set(0, 0, 0);
+      dx = player.position.x - at.x;
+      dz = player.position.z - at.z;
+      distance = Math.hypot(dx, dz);
+    }
+    if (distance < 0.001) return 0;
+
+    // 가려는 방향. 막혀 있으면 한쪽으로 크게 꺾어 돌아간다
+    let wantX = dx / distance;
+    let wantZ = dz / distance;
+    if (detourTime > 0) {
+      detourTime -= delta;
+      const cos = Math.cos(1.2 * detourSide);
+      const sin = Math.sin(1.2 * detourSide);
+      [wantX, wantZ] = [wantX * cos - wantZ * sin, wantX * sin + wantZ * cos];
+    }
+    villainLast.copy(at);
+    villainVelocity.x += (wantX * VILLAIN_SPEED - villainVelocity.x) * smoothing(8, delta);
+    villainVelocity.z += (wantZ * VILLAIN_SPEED - villainVelocity.z) * smoothing(8, delta);
+    at.addScaledVector(villainVelocity, delta);
+    ground.collide(at, villainVelocity);
+    const moved = at.distanceTo(villainLast);
+    villainStuck = moved < VILLAIN_SPEED * delta * 0.35 ? villainStuck + delta : Math.max(villainStuck - delta, 0);
+    if (villainStuck > 0.3 && detourTime <= 0) {
+      villainStuck = 0;
+      detourTime = 0.9;
+      detourSide = Math.random() < 0.5 ? -1 : 1;
+    }
+    // 가는 쪽을 바라본다
+    if (villainVelocity.lengthSq() > 0.01) {
+      const turn = Math.atan2(villainVelocity.x, villainVelocity.z) - villain.group.rotation.y;
+      villain.group.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * smoothing(10, delta);
+    }
+    villain.update(true, delta, still);
+    return Math.hypot(player.position.x - at.x, player.position.z - at.z);
+  }
 
   // ── 키 입력 ──
   const pressed = new Set();
   window.addEventListener('keydown', (event) => {
     // Ctrl+S 같은 브라우저 단축키는 건드리지 않는다
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.code in KEY_DIRECTIONS) pressed.add(event.code);
+    // 창이 떠 있을 때는 방향키가 카드 고르기에 쓰이도록 건드리지 않는다
+    if (!(event.code in KEY_DIRECTIONS) || phase !== 'playing' || hud.busy()) return;
+    pressed.add(event.code);
+    if (event.code.startsWith('Arrow')) event.preventDefault();
   });
   window.addEventListener('keyup', (event) => pressed.delete(event.code));
   // 창을 벗어나면 키를 뗀 신호를 못 받으므로 비워서 혼자 걷는 것을 막는다
@@ -301,14 +432,24 @@ async function start() {
   const cameraFocus = player.position.clone(); // 카메라가 바라보는 지점
   const direction = new THREE.Vector3();
   const velocity = new THREE.Vector3();
+  const goalStart = Math.hypot(GOAL_X, GOAL_Z) - GOAL_REACH; // 출발점에서 도착까지 걸어야 하는 거리
+  let help = document.querySelector('#help');
+  let walkedFor = 0;
   let lastTime;
+  hud.openPick(hero);
 
   renderer.setAnimationLoop((now) => {
     // 탭을 오래 떠났다 돌아와도 순간이동하지 않도록 시간 간격을 제한한다
     const delta = Math.min((now - (lastTime ?? now)) / 1000, 0.05);
     lastTime = now;
 
+    const still = reducedMotion.matches;
+    const playing = phase === 'playing' && !hud.busy();
     direction.set(0, 0, 0);
+    if (!playing) {
+      pressed.clear();
+      resetDrag();
+    }
     for (const code of pressed) {
       direction.x += KEY_DIRECTIONS[code][0];
       direction.z += KEY_DIRECTIONS[code][1];
@@ -318,6 +459,11 @@ async function start() {
     direction.z += drag.z;
     direction.clampLength(0, 1); // 키보드와 터치를 함께 써도 최고 속도를 넘지 않는다
     const walking = direction.lengthSq() > 0;
+    // 조작 안내는 처음 몇 걸음을 걷고 나면 치운다
+    if (walking && help && (walkedFor += delta) > 1.5) {
+      help.hidden = true;
+      help = null;
+    }
 
     if (walking) ground.turnToward(direction.x, direction.z, delta);
     velocity.lerp(direction.multiplyScalar(WALK_SPEED), smoothing(12, delta));
@@ -336,6 +482,39 @@ async function start() {
 
     const landed = movePlayer(walking, delta);
     if (landed) footsteps.step(landed, atmosphere.snowing.value);
+
+    // 까마귀
+    let danger = 0;
+    if (playing) {
+      const near = chase(delta, still);
+      if (near < VILLAIN_CATCH) {
+        phase = 'caught';
+        hud.openCaught();
+      }
+      danger = Math.min(Math.max((VILLAIN_WARN - near) / (VILLAIN_WARN - VILLAIN_CATCH), 0), 1);
+    } else if (villain.group.visible) {
+      villain.update(false, delta, still);
+    }
+    const villainAt = villain.group.position;
+    hud.setDanger(danger, villainAt.x - player.position.x, villainAt.z - player.position.z);
+
+    // 산 정상
+    const toGoalX = GOAL_X - player.position.x;
+    const toGoalZ = GOAL_Z - player.position.z;
+    const goalDistance = Math.hypot(toGoalX, toGoalZ);
+    summit.update(goalDistance, delta, still);
+    if (phase === 'playing' && goalDistance < GOAL_REACH) {
+      phase = 'won';
+      celebrate = 1;
+      if (!still) confetti.burst(player.position.clone().setY(1.4));
+    }
+    if (celebrate > 0) {
+      celebrate -= delta;
+      if (celebrate <= 0 && phase === 'won') hud.openWon();
+    }
+    confetti.update(delta);
+    const remaining = Math.max(goalDistance - GOAL_REACH, 0);
+    hud.setGoal(Math.ceil(remaining / PANEL_SIZE), 1 - Math.min(remaining / goalStart, 1), Math.atan2(toGoalX, -toGoalZ));
 
     cameraFocus.lerp(player.position, smoothing(5, delta));
     camera.position.copy(cameraFocus).add(cameraOffset);
@@ -357,6 +536,116 @@ async function start() {
 // 화면 주사율이 달라도 같은 느낌으로 따라가게 하는 비율
 function smoothing(rate, delta) {
   return 1 - Math.exp(-rate * delta);
+}
+
+// ── 화면 위 안내판과 창 ──
+// 산 정상까지 남은 거리, 방향 나침반, 까마귀 경고, 주인공 고르기·잡힘·도착 창을 맡는다.
+// 매 프레임 불리므로 값이 실제로 바뀌었을 때만 화면을 고친다.
+function createHud({ onOpen, onPick, onAgain }) {
+  const find = (selector) => document.querySelector(selector);
+  const pick = find('#pick');
+  const caught = find('#caught');
+  const won = find('#won');
+  const dialogs = [pick, caught, won];
+  const heroButton = find('#hero-button');
+  const heroEmoji = find('#hero-emoji');
+  const goalCount = find('#goal-count');
+  const goalProgress = find('#goal-progress');
+  const compass = find('#compass');
+  const danger = find('#danger');
+  const dangerArrow = find('#danger-arrow');
+  let current = 'penguin';
+
+  const busy = () => dialogs.some((dialog) => dialog.open);
+  function open(dialog) {
+    if (busy()) return;
+    dialog.returnValue = '';
+    dialog.showModal();
+    onOpen();
+  }
+  function openPick(kind) {
+    const card = pick.querySelector(`input[value="${kind}"]`);
+    if (card) card.checked = true;
+    open(pick);
+  }
+
+  // Esc로 닫아도 그때 골라 둔 친구로 출발한다
+  pick.addEventListener('close', () => {
+    const kind = new FormData(pick.querySelector('form')).get('hero');
+    pick.returnValue = '';
+    onPick(kind ?? current);
+  });
+  caught.addEventListener('close', () => {
+    caught.returnValue = '';
+    onAgain();
+  });
+  won.addEventListener('close', () => {
+    const choice = won.returnValue;
+    won.returnValue = '';
+    if (choice === 'pick') openPick(current);
+    else onAgain();
+  });
+  heroButton.addEventListener('click', () => openPick(current));
+
+  function setHero(kind) {
+    current = kind;
+    heroEmoji.textContent = HEROES[kind].emoji;
+  }
+
+  let shownCount = -1;
+  let shownPercent = -1;
+  let shownAngle = Infinity;
+  function setGoal(cells, ratio, angle) {
+    if (cells !== shownCount) {
+      shownCount = cells;
+      goalCount.textContent = cells;
+    }
+    const percent = Math.round(ratio * 100);
+    if (percent !== shownPercent) {
+      shownPercent = percent;
+      goalProgress.value = percent;
+    }
+    if (Math.abs(angle - shownAngle) > 0.02) {
+      shownAngle = angle;
+      compass.style.rotate = `${angle}rad`;
+    }
+  }
+
+  // level: 0 = 멀리 있음, 1 = 바로 뒤. (dx, dz): 주인공에서 본 까마귀의 방향.
+  // 카메라가 돌지 않으므로 땅 위의 오른쪽(+x)은 화면 오른쪽, 뒤(+z)는 화면 아래다.
+  let shownLevel = 0;
+  function setDanger(level, dx, dz) {
+    const rounded = Math.round(level * 50) / 50;
+    if (rounded !== shownLevel) {
+      shownLevel = rounded;
+      danger.style.opacity = rounded;
+      dangerArrow.hidden = rounded === 0;
+    }
+    if (rounded === 0) return;
+    // 주인공이 서 있는 화면 위치에서 까마귀 쪽으로 곧게 나아가 화면 가장자리에 닿는 곳에 화살표를 둔다
+    const length = Math.hypot(dx, dz) || 1;
+    const x = dx / length;
+    const y = dz / length;
+    const { innerWidth: width, innerHeight: height } = window;
+    const margin = 40;
+    const originX = width * 0.5;
+    const originY = height * 0.635;
+    const reachX = x > 0 ? (width - margin - originX) / x : x < 0 ? (margin - originX) / x : Infinity;
+    const reachY = y > 0 ? (height - margin - 24 - originY) / y : y < 0 ? (margin + 56 - originY) / y : Infinity;
+    const reach = Math.min(reachX, reachY);
+    dangerArrow.style.translate = `${originX + x * reach}px ${originY + y * reach}px`;
+    dangerArrow.style.rotate = `${Math.atan2(y, x)}rad`;
+  }
+
+  return {
+    busy,
+    openPick,
+    openCaught: () => open(caught),
+    openWon: () => open(won),
+    setHero,
+    setGoal,
+    setDanger,
+  };
 }
 
 // 한지처럼 잔알갱이와 짧은 섬유가 섞인 결 그림. 하나만 만들어 바닥과 소품이 함께 쓴다.
@@ -777,6 +1066,7 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
     for (const [index, [spotX, spotZ]] of spots.entries()) {
       const salt = 100 + index * 10;
       if (Math.hypot(cellX + spotX, cellZ + spotZ) < START_CLEARANCE) continue;
+      if (Math.hypot(cellX + spotX - GOAL_X, cellZ + spotZ - GOAL_Z) < GOAL_CLEARANCE) continue;
       const theme = themeFor(salt);
       if (index === animalSpot && random(4) < theme.animalChance && offPath(spotX, spotZ, 0.5)) {
         animal.kind = theme.animals[Math.floor(random(5) * theme.animals.length)];
@@ -816,6 +1106,7 @@ function createGround(THREE, { reducedMotion, grain, soil, atmosphere }) {
       const x = (random(salt + 1) - 0.5) * (PANEL_SIZE - 0.2);
       const z = (random(salt + 2) - 0.5) * (PANEL_SIZE - 0.2);
       if (!offPath(x, z, 0.2)) continue;
+      if (Math.hypot(cellX + x - GOAL_X, cellZ + z - GOAL_Z) < GOAL_CLEARANCE - 1.5) continue;
       const name = theme.small[Math.floor(random(salt + 3) * theme.small.length)];
       addItem(cell, name, x, z, random(salt + 4) * Math.PI * 2, 0.75 + random(salt + 5) * 0.5, random(salt + 6), SMALL_DELAY + random(salt + 7) * STAND_SPREAD);
     }
@@ -2373,17 +2664,15 @@ function cellRandom(column, row, salt = 0) {
   return ((hash ^ (hash >>> 16)) >>> 0) / 2 ** 32;
 }
 
-// 캐릭터: 종이접기 아기 펭귄. 앞(+z)을 보고 서 있다.
-// 모양과 재질은 여기서 한 번만 만들고, 움직일 때는 부위의 각도와 위치만 바꾼다.
-function createPlayer(THREE, { grain, reducedMotion }) {
-  const {
-    penguin: NAVY, penguinFold: FOLD, penguinCream: CREAM, penguinBeak: BEAK, penguinBeakFold: BEAK_FOLD, penguinInk: INK,
-  } = COLORS;
+// ── 종이접기 도구 ──
+// 주인공 넷, 악당, 산 정상이 함께 쓰는 종이 재질과 접는 방법
+function createPaperKit(THREE, grain) {
   // 소품과 같은 종류의 재질이라 빛이 번들거리지 않는 종이로 보인다
   const paper = new THREE.MeshLambertMaterial({
     vertexColors: true, flatShading: true, map: grain, bumpMap: grain, bumpScale: 5,
   });
   const { Vector3 } = THREE;
+  const toRadians = THREE.MathUtils.degToRad;
 
   // 종이 면을 모아 하나의 모양으로 만든다. 세모는 점 셋, 네모는 점 넷으로 적는다.
   // 면의 앞뒤는 적은 순서와 상관없이 그 조각의 가운데에서 바깥을 보도록 맞춘다.
@@ -2422,7 +2711,8 @@ function createPlayer(THREE, { grain, reducedMotion }) {
     geometry.computeVertexNormals();
     return geometry;
   }
-  // 동그란 단추 눈
+
+  // 동그란 단추 (눈, 코, 볼, 꼬리 방울)
   function button(x, y, z, radius, color) {
     const ball = new THREE.IcosahedronGeometry(radius, 2).attributes.position;
     const points = Array.from({ length: ball.count }, (_, i) => [ball.getX(i) + x, ball.getY(i) + y, ball.getZ(i) + z]);
@@ -2436,7 +2726,60 @@ function createPlayer(THREE, { grain, reducedMotion }) {
     faces,
   }));
 
-  const part = (geometry, parent, position) => {
+  // 둥근 종이 덩어리. 위도(latitudes, 도)마다 한 층씩, 앞(0도)에서 뒤(180도)로 돌며(turns, 도)
+  // 꼭짓점을 찍은 오른쪽 절반을 만들고 왼쪽은 뒤집어 붙인다.
+  // paint(층, 몇 번째 칸, 접혀 들어간 면인지)로 면마다 색을 정한다. 층이 -1이면 바닥, 층 수와 같으면 꼭대기 면이다.
+  function round({ x = 0, y = 0, z = 0, wide, tall, front = 1, back = 1, latitudes, turns, paint }) {
+    const lats = latitudes.map(toRadians);
+    const angles = turns.map(toRadians);
+    const columns = angles.length;
+    const points = lats.flatMap((latitude) => angles.map((turn) => {
+      const ring = wide * Math.cos(latitude);
+      const depth = Math.cos(turn) > 0 ? front : back;
+      return [x + ring * Math.sin(turn), y + tall * Math.sin(latitude), z + ring * Math.cos(turn) * depth];
+    }));
+    const faces = [
+      [paint(-1, 0, false), ...angles.keys()],
+      [paint(lats.length, 0, false), ...angles.map((_, i) => (lats.length - 1) * columns + i)],
+    ];
+    for (let layer = 0; layer < lats.length - 1; layer++) {
+      for (let i = 0; i < columns - 1; i++) {
+        const corner = layer * columns + i;
+        const [low, lowNext, high, highNext] = [corner, corner + 1, corner + columns, corner + columns + 1];
+        // 대각선을 번갈아 접어 종이를 이리저리 접은 결을 낸다
+        const [first, second] = (layer + i) % 2 === 0
+          ? [[low, lowNext, highNext], [low, highNext, high]]
+          : [[low, lowNext, high], [lowNext, highNext, high]];
+        faces.push([paint(layer, i, false), ...first], [paint(layer, i, true), ...second]);
+      }
+    }
+    return mirrored(points, faces);
+  }
+
+  // 둥근 덩어리 겉면의 한 점 (눈이나 볼을 붙일 자리)
+  function onRound({ x = 0, y = 0, z = 0, wide, tall, front = 1 }, latitude, turn, push = 1) {
+    const lat = toRadians(latitude);
+    const angle = toRadians(turn);
+    const ring = wide * Math.cos(lat) * push;
+    return [x + ring * Math.sin(angle), y + tall * Math.sin(lat) * push, z + ring * Math.cos(angle) * front];
+  }
+
+  // 두께 있는 납작한 종이. outline은 볼록한 모양의 [가로, 세로] 목록이다.
+  // sideways면 몸의 옆면에 붙는 방향(앞뒤·위아래 평면)으로 세운다.
+  function flat(outline, thick, [frontColor, backColor = frontColor, rimColor = backColor], { at = [0, 0, 0], sideways = false } = {}) {
+    const count = outline.length;
+    const points = [thick / 2, -thick / 2].flatMap((depth) =>
+      outline.map(([a, b]) => (sideways ? [at[0] + depth, at[1] + b, at[2] + a] : [at[0] + a, at[1] + b, at[2] + depth])),
+    );
+    const faces = [
+      [frontColor, ...outline.keys()],
+      [backColor, ...outline.map((_, i) => i + count)],
+      ...outline.map((_, i) => [rimColor, i, (i + 1) % count, ((i + 1) % count) + count, i + count]),
+    ];
+    return { points, faces };
+  }
+
+  const part = (geometry, parent, position = [0, 0, 0]) => {
     const mesh = new THREE.Mesh(geometry, paper);
     mesh.position.set(...position);
     mesh.castShadow = true;
@@ -2445,9 +2788,142 @@ function createPlayer(THREE, { grain, reducedMotion }) {
     return mesh;
   };
 
-  const player = new THREE.Group();
+  return { paper, fold, button, mirrored, round, onRound, flat, part };
+}
+
+// 누워 있던 종이가 탁 펴지며 1을 살짝 넘겼다가 자리 잡는 정도 (0 = 누움, 1 = 섬)
+function springUp(progress) {
+  const p = Math.max(progress, 0) ** 1.3;
+  return 1 - Math.exp(-6 * p) * Math.cos(p * Math.PI * 2.5);
+}
+
+// ── 주인공 넷 ──
+// 고르는 화면의 카드에도 같은 이름과 색을 쓴다
+const HEROES = {
+  penguin: { name: '펭귄', emoji: '🐧' },
+  rabbit: { name: '토끼', emoji: '🐰' },
+  dog: { name: '강아지', emoji: '🐶' },
+  squirrel: { name: '다람쥐', emoji: '🐿️' },
+};
+
+// 넷 모두 같은 뼈대다: 뒤뚱거리는 윗몸(몸통·머리·팔)과 땅을 딛는 두 발.
+// 귀, 꼬리, 목도리처럼 친구마다 다른 부분만 따로 움직인다.
+function createPlayer(THREE, { grain, reducedMotion, kit }) {
+  const player = new THREE.Group(); // 게임이 움직이는 자리. 고른 친구 하나만 이 안에 보인다
+  const heroes = {
+    penguin: buildPenguin(THREE, kit),
+    rabbit: buildCritter(THREE, kit, {
+      body: '#f7f1e4', bodyFold: '#e7dccb', belly: '#fffaf1', muzzle: '#fffaf1', nose: '#ec8aa1', cheek: '#f6b8c6',
+      paw: '#efe4d2', scarf: '#4f8fd6', scarfFold: '#3a72b6', ears: 'tall', earColor: '#f7f1e4', earInner: '#f4a7b9',
+      tail: 'puff', muzzleSize: 0.1,
+    }),
+    dog: buildCritter(THREE, kit, {
+      body: '#dca46a', bodyFold: '#c48a51', belly: '#f6e6cb', muzzle: '#f6e6cb', nose: '#2b2326', cheek: '#f0a58f',
+      paw: '#f6e6cb', scarf: '#d9443a', scarfFold: '#b3322b', ears: 'floppy', earColor: '#8d5b36', earInner: '#77492a',
+      tail: 'wag', muzzleSize: 0.135,
+    }),
+    squirrel: buildCritter(THREE, kit, {
+      body: '#b86b36', bodyFold: '#9b562a', belly: '#f3dcbd', muzzle: '#f3dcbd', nose: '#3a2620', cheek: '#e8957a',
+      paw: '#8c4f27', scarf: null, ears: 'pointy', earColor: '#a95f2f', earInner: '#f0b9a0',
+      tail: 'curl', tailColor: '#c97c42', tailFold: '#ad6433', tailTip: '#f1d4a8', muzzleSize: 0.11,
+    }),
+  };
+  for (const hero of Object.values(heroes)) {
+    hero.root.visible = false;
+    player.add(hero.root);
+  }
+  let hero = heroes.penguin;
+
+  let time = 0;
+  let stride = 0; // 걸음의 어디쯤인지
+  let pace = 0; // 0 = 멈춤, 1 = 걷는 중. 두 동작이 뚝 끊기지 않게 서서히 오간다
+  let beat = 0; // 발소리 박자. 움직임 줄이기 설정이어도 걸으면 같은 빠르기로 흐른다
+
+  function choose(kind) {
+    hero.root.visible = false;
+    hero = heroes[kind] ?? heroes.penguin;
+    hero.root.visible = true;
+    stride = 0;
+    pace = 0;
+    beat = 0;
+  }
+  choose('penguin');
+
+  function update(walking, delta) {
+    // 움직임 줄이기 설정이면 반듯하게 선 채로 이동만 한다
+    const still = reducedMotion.matches;
+    time += delta;
+    pace += ((walking && !still ? 1 : 0) - pace) * smoothing(12, delta);
+    stride = pace > 0.01 ? stride + delta * 11 : 0;
+    const rest = still ? 0 : 1 - pace;
+    const step = Math.sin(stride);
+    const breath = Math.sin(time * 2.4);
+
+    // 걸음이 반 바퀴(π)를 넘을 때마다 들려 있던 발이 땅에 닿는다.
+    // 프레임이 늦게 와도 넘은 것을 놓치지 않도록, 이전 박자와 지금 박자를 비교한다.
+    const lastBeat = beat;
+    beat = still ? (walking ? beat + delta * 11 : 0) : stride;
+    const steppedHard = still ? walking : pace > 0.3;
+    let landed = 0; // -1 = 왼발, 1 = 오른발, 0 = 이번 프레임에는 닿지 않음
+    if (steppedHard && Math.floor(beat / Math.PI) > Math.floor(lastBeat / Math.PI)) {
+      landed = Math.floor(lastBeat / Math.PI) % 2 === 0 ? 1 : -1;
+    }
+
+    const { upper, torso, head, arms, feet, footFront, bounce } = hero;
+    // 한 발을 들어 앞으로 내딛는 동안 다른 발은 땅을 딛고 뒤로 밀린다
+    for (const { side, mesh } of feet) {
+      const lift = Math.max(step * side, 0);
+      mesh.position.y = 0.005 + lift * 0.085 * pace;
+      mesh.position.z = footFront - Math.cos(stride) * side * 0.09 * pace;
+      mesh.rotation.x = -lift * 0.35 * pace;
+    }
+
+    // 네 발 친구: 어깨·엉덩이를 축으로 다리를 앞뒤로 흔든다
+    for (const { side, front, mesh } of hero.legs ?? []) {
+      const phase = hero.gait === 'hop' ? (front ? 0 : Math.PI) : (side < 0) === front ? 0 : Math.PI;
+      mesh.rotation.x = Math.sin(stride + phase) * (hero.gait === 'hop' ? 0.75 : 0.6) * pace;
+    }
+    if (hero.gait === 'hop') upper.rotation.x = -Math.sin(stride) * 0.09 * pace;
+
+    // 몸은 딛고 있는 발 쪽으로 기울며 뒤뚱거리고, 걸음마다 통통 튄다
+    upper.rotation.z = step * 0.13 * (hero.sway ?? 1) * pace;
+    upper.rotation.y = Math.cos(stride) * 0.1 * pace;
+    upper.position.y = Math.abs(step) * bounce * pace + (breath + 1) * 0.008 * rest;
+    torso.scale.x = 1 + breath * 0.018 * rest;
+    torso.scale.z = 1 + breath * 0.018 * rest;
+
+    // 걸을 때 머리는 몸보다 덜 기울고, 서 있을 때는 천천히 갸웃거린다
+    head.rotation.z = -step * 0.06 * pace + Math.sin(time * 0.8) * 0.11 * rest;
+    head.rotation.y = -Math.cos(stride) * 0.06 * pace + Math.sin(time * 0.47) * 0.16 * rest;
+    head.rotation.x = Math.sin(time * 2.4 - 0.6) * 0.02 * rest;
+
+    for (const { side, mesh } of arms) {
+      if (hero.wings) {
+        // 펭귄 날개는 옆으로 파닥인다
+        const flap = 0.22 + Math.sin(stride * 2) * 0.16 + step * side * 0.14;
+        mesh.rotation.z = side * (0.66 + flap * pace + breath * 0.045 * rest);
+        mesh.rotation.x = Math.cos(stride) * side * 0.22 * pace;
+      } else {
+        // 앞발은 걸음과 엇갈려 앞뒤로 흔든다
+        mesh.rotation.x = Math.cos(stride) * side * 0.7 * pace;
+        mesh.rotation.z = side * (0.18 + breath * 0.03 * rest);
+      }
+    }
+    hero.animate?.({ time, stride, step, pace, rest, breath, still });
+    return landed;
+  }
+
+  return { player, update, choose };
+}
+
+// 아기 펭귄: 공처럼 둥글고 통통하다
+function buildPenguin(THREE, { fold, button, mirrored, part }) {
+  const {
+    penguin: NAVY, penguinFold: FOLD, penguinCream: CREAM, penguinBeak: BEAK, penguinBeakFold: BEAK_FOLD, penguinInk: INK,
+  } = COLORS;
+  const root = new THREE.Group();
   const upper = new THREE.Group(); // 뒤뚱거리는 윗몸. 발은 땅을 딛고 있도록 따로 둔다
-  player.add(upper);
+  root.add(upper);
 
   // 몸통: 키보다 옆으로 넓은 공. 앞은 크림색 배, 옆과 뒤는 남색이다.
   // 공의 위도(아래 -78도 ~ 위 78도)마다 한 층씩, 앞(0도)에서 뒤(180도)로 돌며 꼭짓점을 찍는다.
@@ -2522,7 +2998,7 @@ function createPlayer(THREE, { grain, reducedMotion }) {
   ), upper, [0, 0.66, 0]); // 머리를 몸에 반쯤 파묻어 목 없이 한 덩어리의 공처럼 보이게 한다
 
   // 날개: 어깨에 매달린 납작한 종이. 끝으로 갈수록 좁아진다.
-  const wings = [-1, 1].map((side) => {
+  const arms = [-1, 1].map((side) => {
     const outline = [[0, 0.03, 0.08], [0, 0.03, -0.08], [0.02, -0.22, -0.1], [0.04, -0.4, -0.06], [0.02, -0.2, 0.07]];
     const points = [0.025, -0.015].flatMap((thick) => outline.map(([x, y, z]) => [side * (x + thick), y, z]));
     return {
@@ -2544,68 +3020,458 @@ function createPlayer(THREE, { grain, reducedMotion }) {
     faces: [[BEAK, 0, 1, 4], [BEAK, 1, 2, 4], [BEAK_FOLD, 2, 3, 4], [BEAK_FOLD, 3, 0, 4], [BEAK_FOLD, 0, 1, 2, 3]],
   })));
   const feet = [-1, 1].map((side) => {
-    const mesh = part(webbed, player, [side * 0.19, 0.005, 0.2]);
+    const mesh = part(webbed, root, [side * 0.19, 0.005, 0.2]);
     mesh.rotation.y = side * 0.3;
     mesh.scale.setScalar(1.15);
     return { side, mesh };
   });
 
-  const FOOT_FRONT = 0.2; // 서 있을 때 발의 앞뒤 자리
-  const WING_REST = 0.66; // 서 있을 때 날개를 벌린 각도
-  let time = 0;
-  let stride = 0; // 걸음의 어디쯤인지
-  let pace = 0; // 0 = 멈춤, 1 = 걷는 중. 두 동작이 뚝 끊기지 않게 서서히 오간다
-  let beat = 0; // 발소리 박자. 움직임 줄이기 설정이어도 걸으면 같은 빠르기로 흐른다
+  return { root, upper, torso, head, arms, feet, footFront: 0.2, bounce: 0.035, wings: true };
+}
 
-  function update(walking, delta) {
-    // 움직임 줄이기 설정이면 반듯하게 선 채로 이동만 한다
-    const still = reducedMotion.matches;
-    time += delta;
-    pace += ((walking && !still ? 1 : 0) - pace) * smoothing(12, delta);
-    stride = pace > 0.01 ? stride + delta * 11 : 0;
-    const rest = still ? 0 : 1 - pace;
-    const step = Math.sin(stride);
-    const breath = Math.sin(time * 2.4);
+// 토끼·강아지·다람쥐: 네 발로 걷는 둥근 종이 인형. 귀와 꼬리, 목도리로 서로 구별한다.
+// 앞(+z)으로 누운 몸통 앞쪽 위에 큰 머리를 얹고, 네 다리는 엉덩이·어깨 높이에 매단다.
+function buildCritter(THREE, kit, look) {
+  const { fold, button, round, onRound, flat, part } = kit;
+  const INK = COLORS.penguinInk;
+  const root = new THREE.Group();
+  const upper = new THREE.Group();
+  root.add(upper);
 
-    // 걸음이 반 바퀴(π)를 넘을 때마다 들려 있던 발이 땅에 닿는다.
-    // 프레임이 늦게 와도 넘은 것을 놓치지 않도록, 이전 박자와 지금 박자를 비교한다.
-    const lastBeat = beat;
-    beat = still ? (walking ? beat + delta * 11 : 0) : stride;
-    const steppedHard = still ? walking : pace > 0.3;
-    let landed = 0; // -1 = 왼발, 1 = 오른발, 0 = 이번 프레임에는 닿지 않음
-    if (steppedHard && Math.floor(beat / Math.PI) > Math.floor(lastBeat / Math.PI)) {
-      landed = Math.floor(lastBeat / Math.PI) % 2 === 0 ? 1 : -1;
+  // 몸통: 앞뒤로 긴 통통한 달걀. 아랫배와 가슴은 밝은 색, 나머지는 몸 색이다.
+  const torso = part(fold(...round({
+    y: 0.42, wide: 0.27, tall: 0.24, front: 1.45, back: 1.4,
+    latitudes: [-80, -50, -20, 12, 42, 70, 85], turns: [0, 26, 54, 84, 116, 150, 180],
+    paint: (layer, i, folded) => (layer <= 0 || (i < 2 && layer <= 2) ? look.belly : folded ? look.bodyFold : look.body),
+  })), upper);
+
+  // 머리: 몸통 위에 얹은 공. 앞 아래에 주둥이, 그 끝에 코를 붙인다.
+  const skull = { wide: 0.3, tall: 0.27, front: 0.96 };
+  const muzzle = { y: -0.075, z: 0.2, wide: look.muzzleSize, tall: look.muzzleSize * 0.72, front: 1.15 };
+  const eye = onRound(skull, 14, 31, 0.97);
+  const cheek = onRound(skull, -14, 52, 0.95);
+  const head = part(fold(
+    ...round({
+      ...skull, back: 0.92,
+      latitudes: [-80, -48, -16, 16, 48, 80], turns: [0, 30, 62, 95, 130, 180],
+      paint: (layer, i, folded) => (folded ? look.bodyFold : look.body),
+    }),
+    ...round({
+      ...muzzle, back: 1,
+      latitudes: [-70, -28, 14, 56], turns: [0, 45, 90, 135, 180],
+      paint: () => look.muzzle,
+    }),
+    button(0, muzzle.y + muzzle.tall * 0.45, muzzle.z + muzzle.wide * muzzle.front - 0.012, look.muzzleSize * 0.34, look.nose),
+    ...[-1, 1].flatMap((side) => [
+      button(side * eye[0], eye[1], eye[2], 0.046, INK),
+      button(side * eye[0] + side * 0.012, eye[1] + 0.02, eye[2] + 0.036, 0.013, '#ffffff'),
+      button(side * cheek[0], cheek[1], cheek[2], 0.04, look.cheek),
+    ]),
+  ), upper, [0, 0.74, 0.36]);
+
+  // 귀: 머리를 따라 기울도록 머리에 붙인다
+  const ears = [-1, 1].map((side) => {
+    let mesh;
+    if (look.ears === 'tall') {
+      // 토끼: 위로 길게 선 귀, 안쪽은 분홍
+      mesh = part(fold(
+        flat([[-0.06, 0], [0.06, 0], [0.078, 0.2], [0.045, 0.39], [0, 0.44], [-0.045, 0.39], [-0.078, 0.2]], 0.045, [look.earColor, look.bodyFold, look.bodyFold]),
+        flat([[-0.035, 0.03], [0.035, 0.03], [0.048, 0.2], [0.025, 0.35], [0, 0.38], [-0.025, 0.35], [-0.048, 0.2]], 0.01, [look.earInner], { at: [0, 0, 0.026] }),
+      ), head, [side * 0.12, 0.2, -0.03]);
+      mesh.userData.rest = [-0.12, 0, -side * 0.16];
+    } else if (look.ears === 'floppy') {
+      // 강아지: 머리 옆으로 축 늘어진 복슬귀
+      mesh = part(fold(
+        flat([[0.07, 0.02], [-0.07, 0.02], [-0.09, -0.13], [-0.04, -0.27], [0.03, -0.28], [0.09, -0.14]], 0.06, [look.earColor, look.earInner, look.earInner], { sideways: true }),
+      ), head, [side * 0.27, 0.13, -0.02]);
+      mesh.userData.rest = [0, 0, side * 0.22];
+    } else {
+      // 다람쥐: 작고 뾰족한 귀
+      mesh = part(fold(
+        flat([[-0.065, 0], [0.065, 0], [0.012, 0.17]], 0.045, [look.earColor, look.bodyFold, look.bodyFold]),
+        flat([[-0.035, 0.02], [0.035, 0.02], [0.006, 0.12]], 0.01, [look.earInner], { at: [0, 0, 0.026] }),
+      ), head, [side * 0.15, 0.21, -0.05]);
+      mesh.userData.rest = [-0.1, 0, -side * 0.28];
     }
+    mesh.rotation.set(...mesh.userData.rest);
+    return { side, mesh };
+  });
 
-    // 한 발을 들어 앞으로 내딛는 동안 다른 발은 땅을 딛고 뒤로 밀린다
-    for (const { side, mesh } of feet) {
-      const lift = Math.max(step * side, 0);
-      mesh.position.y = 0.005 + lift * 0.085 * pace;
-      mesh.position.z = FOOT_FRONT - Math.cos(stride) * side * 0.09 * pace;
-      mesh.rotation.x = -lift * 0.35 * pace;
+  // 다리: 어깨와 엉덩이에 매달아 그 자리를 축으로 앞뒤로 흔든다. 발끝은 발바닥 색이다.
+  // 토끼는 뒷다리가 길고 큼직해 깡충 뛰기 좋게 생겼다.
+  const legShape = fold(...round({
+    y: -0.14, wide: 0.085, tall: 0.15,
+    latitudes: [-85, -50, -10, 40, 80], turns: [0, 60, 120, 180],
+    paint: (layer, i, folded) => (layer <= 0 ? look.paw : folded ? look.bodyFold : look.body),
+  }));
+  const legs = [
+    [-1, true], [1, true], [-1, false], [1, false],
+  ].map(([side, front]) => {
+    const mesh = part(legShape, root, [side * 0.15, 0.29, front ? 0.24 : -0.22]);
+    if (!front && look.ears === 'tall') mesh.scale.set(1.25, 1, 1.6);
+    return { side, front, mesh };
+  });
+
+  // 목도리: 목에 두른 띠와, 앞에 매듭지어 늘어뜨린 두 자락
+  const scarfTails = [];
+  if (look.scarf) {
+    const band = [];
+    const bandFaces = [];
+    const around = 12;
+    for (let i = 0; i < around; i++) {
+      const angle = (i / around) * Math.PI * 2;
+      band.push([Math.sin(angle) * 0.2, 0.055, Math.cos(angle) * 0.2], [Math.sin(angle) * 0.25, -0.055, Math.cos(angle) * 0.25]);
     }
-
-    // 몸은 딛고 있는 발 쪽으로 기울며 뒤뚱거린다
-    upper.rotation.z = step * 0.13 * pace;
-    upper.rotation.y = Math.cos(stride) * 0.1 * pace;
-    upper.position.y = Math.abs(step) * 0.035 * pace + (breath + 1) * 0.008 * rest;
-    torso.scale.x = 1 + breath * 0.018 * rest;
-    torso.scale.z = 1 + breath * 0.018 * rest;
-
-    // 걸을 때 머리는 몸보다 덜 기울고, 서 있을 때는 천천히 갸웃거린다
-    head.rotation.z = -step * 0.06 * pace + Math.sin(time * 0.8) * 0.11 * rest;
-    head.rotation.y = -Math.cos(stride) * 0.06 * pace + Math.sin(time * 0.47) * 0.16 * rest;
-    head.rotation.x = Math.sin(time * 2.4 - 0.6) * 0.02 * rest;
-
-    for (const { side, mesh } of wings) {
-      const flap = 0.22 + Math.sin(stride * 2) * 0.16 + step * side * 0.14;
-      mesh.rotation.z = side * (WING_REST + flap * pace + breath * 0.045 * rest);
-      mesh.rotation.x = Math.cos(stride) * side * 0.22 * pace;
+    for (let i = 0; i < around; i++) {
+      const next = (i + 1) % around;
+      bandFaces.push([i % 2 ? look.scarfFold : look.scarf, i * 2, next * 2, next * 2 + 1, i * 2 + 1]);
     }
-    return landed;
+    // 앞으로 기운 목을 따라 띠도 앞쪽이 낮게 기운다
+    const collar = part(fold(
+      { points: band, faces: bandFaces },
+      flat([[-0.06, -0.04], [0.06, -0.04], [0.06, 0.04], [-0.06, 0.04]], 0.06, [look.scarf, look.scarfFold], { at: [0.08, 0, 0.24] }),
+    ), upper, [0, 0.56, 0.36]);
+    collar.rotation.x = 0.6;
+    for (const [x, length, lean] of [[0.06, 0.2, 0.12], [0.12, 0.16, -0.18]]) {
+      const tail = part(fold(
+        flat([[-0.045, 0], [0.045, 0], [0.05, -length], [-0.05, -length]], 0.03, [look.scarf, look.scarfFold, look.scarfFold]),
+      ), upper, [x, 0.43, 0.55]);
+      tail.userData.lean = lean;
+      tail.rotation.set(-0.25, 0, lean);
+      scarfTails.push(tail);
+    }
   }
 
-  return { player, update };
+  // 꼬리
+  let tail = null;
+  if (look.tail === 'puff') {
+    // 토끼: 동그란 솜방울
+    tail = part(fold(button(0, 0, 0, 0.1, look.belly)), upper, [0, 0.48, -0.38]);
+  } else if (look.tail === 'wag') {
+    // 강아지: 위로 치켜든 짧은 꼬리. 밑동을 축으로 좌우로 흔든다
+    tail = part(fold(...kit.mirrored(
+      [[0, 0, 0.045], [0.045, 0, 0], [0, 0, -0.045], [0.012, 0.28, -0.1], [0, 0.29, -0.11]],
+      [[look.bodyFold, 0, 1, 3, 4], [look.body, 1, 2, 4, 3], [look.body, 0, 1, 2]],
+    )), upper, [0, 0.5, -0.34]);
+    tail.rotation.x = -0.55;
+  } else if (look.tail === 'curl') {
+    // 다람쥐: 등 뒤로 크게 말아 올린 꼬리. 마디마다 따로 접어 붙인다
+    const path = [[0, 0, 0], [0, 0.1, -0.16], [0, 0.28, -0.27], [0, 0.48, -0.29], [0, 0.66, -0.22], [0, 0.77, -0.08], [0, 0.76, 0.06], [0, 0.67, 0.13]];
+    const sizes = [0.08, 0.13, 0.16, 0.175, 0.17, 0.15, 0.11, 0.05];
+    const ring = (index) => {
+      const [, y, z] = path[index];
+      const before = path[Math.max(index - 1, 0)];
+      const after = path[Math.min(index + 1, path.length - 1)];
+      const ty = after[1] - before[1];
+      const tz = after[2] - before[2];
+      const length = Math.hypot(ty, tz);
+      // 꼬리가 나아가는 방향에 수직인 고리
+      const upY = -tz / length;
+      const upZ = ty / length;
+      return Array.from({ length: 6 }, (_, k) => {
+        const angle = (k / 6) * Math.PI * 2 + 0.3;
+        return [Math.cos(angle) * sizes[index] * 0.95, y + Math.sin(angle) * sizes[index] * upY, z + Math.sin(angle) * sizes[index] * upZ];
+      });
+    };
+    const segments = [];
+    for (let s = 0; s < path.length - 1; s++) {
+      const points = [...ring(s), ...ring(s + 1)];
+      const tip = s >= path.length - 3;
+      const faces = Array.from({ length: 6 }, (_, k) => [
+        tip ? look.tailTip : k % 2 ? look.tailFold : look.tailColor, k, (k + 1) % 6, ((k + 1) % 6) + 6, k + 6,
+      ]);
+      if (s === path.length - 2) faces.push([look.tailTip, 6, 7, 8, 9, 10, 11]);
+      segments.push({ points, faces });
+    }
+    // 뒤에서 봐도 머리가 보이도록 꼬리를 조금 뒤로 젖힌다
+    tail = part(fold(...segments), upper, [0, 0.4, -0.36]);
+    tail.userData.lean = -0.3;
+    tail.rotation.x = tail.userData.lean;
+  }
+
+  // 귀, 꼬리, 목도리 자락의 움직임
+  function animate({ time, stride, step, pace, rest, breath, still }) {
+    for (const { side, mesh } of ears) {
+      const [rx, ry, rz] = mesh.userData.rest;
+      if (look.ears === 'floppy') {
+        // 걸을 때 팔랑팔랑 바깥으로 젖혀진다
+        mesh.rotation.z = rz + side * (Math.abs(step) * 0.35 * pace + Math.sin(time * 1.7 + side) * 0.05 * rest);
+      } else {
+        mesh.rotation.x = rx - Math.abs(step) * 0.16 * pace + Math.sin(time * 1.3 + side) * 0.04 * rest;
+        mesh.rotation.z = rz + Math.sin(stride + side) * 0.05 * pace;
+      }
+      mesh.rotation.y = ry;
+    }
+    if (tail && !still) {
+      if (look.tail === 'wag') {
+        // 강아지 꼬리는 늘 살랑거리고, 걸을 때는 더 빠르고 크게 흔든다
+        tail.rotation.z = Math.sin(time * (8 + pace * 10)) * (0.3 + pace * 0.25);
+      } else if (look.tail === 'curl') {
+        tail.rotation.z = Math.sin(stride) * 0.1 * pace + Math.sin(time * 1.2) * 0.05 * rest;
+        tail.rotation.x = tail.userData.lean - Math.abs(step) * 0.1 * pace + breath * 0.02 * rest;
+      } else {
+        tail.position.y = 0.48 + Math.abs(step) * 0.02 * pace;
+      }
+    }
+    for (const scarfTail of scarfTails) {
+      scarfTail.rotation.x = -0.25 - Math.abs(Math.sin(stride * 0.5)) * 0.35 * pace;
+      scarfTail.rotation.z = scarfTail.userData.lean + Math.sin(stride) * 0.1 * pace;
+    }
+  }
+
+  // 토끼는 앞발 둘, 뒷발 둘을 함께 내딛어 깡충깡충, 강아지·다람쥐는 대각선 두 발씩 번갈아 종종 걷는다
+  const gait = look.ears === 'tall' ? 'hop' : 'trot';
+  return { root, upper, torso, head, arms: [], feet: [], legs, gait, footFront: 0, bounce: gait === 'hop' ? 0.07 : 0.035, sway: 0.3, wings: false, animate };
+}
+
+// ── 악당: 심술 까마귀 ──
+// 짙은 차콜색 몸에 빨간 망토와 빨간 눈썹. 두 발을 모아 통통 뛰며 쫓아온다.
+const VILLAIN_COLORS = {
+  body: '#3a3a43', fold: '#2a2a31', belly: '#53535f', beak: '#eab04b', beakFold: '#c98d2e',
+  cape: '#d8383a', capeFold: '#a72a2d', brow: '#d0282f', feet: '#e09a3c',
+};
+function createVillain(THREE, kit) {
+  const { fold, button, round, onRound, flat, part, mirrored } = kit;
+  const C = VILLAIN_COLORS;
+  const group = new THREE.Group();
+  const body = new THREE.Group(); // 뛰어오르고 기우는 부분
+  group.add(body);
+
+  part(fold(
+    ...round({
+      y: 0.4, wide: 0.37, tall: 0.37, front: 0.95, back: 1.08,
+      latitudes: [-80, -48, -16, 16, 48, 80], turns: [0, 30, 62, 95, 130, 180],
+      paint: (layer, i, folded) => (i < 2 && layer >= 1 && layer <= 2 ? C.belly : folded ? C.fold : C.body),
+    }),
+    // 뒤로 뻗은 꽁지깃
+    ...mirrored([[0, 0.34, -0.34], [0.12, 0.3, -0.36], [0, 0.22, -0.34], [0, 0.42, -0.62]],
+      [[C.fold, 0, 1, 3], [C.body, 1, 2, 3], [C.body, 0, 1, 2]]),
+  ), body);
+
+  const skull = { wide: 0.27, tall: 0.25, front: 0.96 };
+  const eye = onRound(skull, 12, 30, 0.96);
+  const head = part(fold(
+    ...round({
+      ...skull, back: 0.95,
+      latitudes: [-80, -45, -10, 25, 58, 82], turns: [0, 32, 64, 98, 135, 180],
+      paint: (layer, i, folded) => (folded ? C.fold : C.body),
+    }),
+    // 앞으로 뾰족한 부리
+    ...mirrored([[0, 0.02, 0.22], [0.08, -0.05, 0.2], [0, -0.12, 0.2], [0, -0.05, 0.44]],
+      [[C.beak, 0, 1, 3], [C.beakFold, 1, 2, 3], [C.beak, 0, 1, 2]]),
+    // 흰 눈에 안쪽으로 몰린 검은 눈동자, 안쪽 끝이 내려간 빨간 눈썹: 심술궂게 째려보는 얼굴
+    ...[-1, 1].flatMap((side) => [
+      button(side * eye[0], eye[1], eye[2], 0.06, '#fbf7ee'),
+      button(side * (eye[0] - 0.018), eye[1] - 0.008, eye[2] + 0.045, 0.03, COLORS.penguinInk),
+      flat([[-0.075, -0.01], [0.075, 0.03], [0.075, 0.065], [-0.075, 0.025]].map(([a, b]) => [a * side, b]), 0.035,
+        [C.brow, C.capeFold], { at: [side * eye[0], eye[1] + 0.045, eye[2] + 0.015] }),
+    ]),
+    // 정수리의 삐죽한 깃털
+    flat([[-0.04, 0], [0.04, 0], [0.07, 0.15], [0, 0.1], [-0.03, 0.16]], 0.03, [C.body, C.fold], { at: [0, 0.22, -0.02] }),
+  ), body, [0, 0.86, 0.02]);
+
+  // 빨간 작은 망토: 목둘레에서 등을 감싸며 내려오고, 아랫단은 뾰족뾰족 접혔다.
+  // 쫓아올 때 화면에는 주로 등이 보이므로, 멀리서도 '빨간 망토의 까만 새'로 알아보게 한다.
+  const capeTurns = [-75, -50, -25, 0, 25, 50, 75].map(THREE.MathUtils.degToRad);
+  const capePoints = capeTurns.flatMap((turn, i) => [
+    [Math.sin(turn) * 0.23, 0, -Math.cos(turn) * 0.23],
+    [Math.sin(turn) * 0.43, i % 2 ? -0.36 : -0.44, -Math.cos(turn) * 0.43],
+  ]);
+  const capeFaces = capeTurns.slice(1).map((_, i) => [i % 2 ? C.capeFold : C.cape, i * 2, i * 2 + 2, i * 2 + 3, i * 2 + 1]);
+  const cape = part(fold(
+    { points: capePoints, faces: capeFaces },
+    // 목에 두른 망토 깃
+    flat([[-0.17, -0.03], [0.17, -0.03], [0.15, 0.04], [-0.15, 0.04]], 0.05, [C.cape, C.capeFold], { at: [0, 0.01, 0.2] }),
+  ), body, [0, 0.72, 0]);
+
+  const wings = [-1, 1].map((side) => {
+    const mesh = part(fold(
+      flat([[0.08, 0], [-0.1, 0.02], [-0.18, -0.24], [0.02, -0.3]], 0.04, [C.body, C.fold, C.fold], { sideways: true }),
+    ), body, [side * 0.36, 0.55, 0]);
+    return { side, mesh };
+  });
+
+  // 가는 다리와 세 갈래 발
+  const foot = fold(
+    flat([[-0.018, 0], [0.018, 0], [0.018, 0.2], [-0.018, 0.2]], 0.03, [C.feet, C.beakFold]),
+    { points: [[0, 0.01, -0.03], [-0.07, 0.01, 0.1], [0, 0.01, 0.13], [0.07, 0.01, 0.1], [0, 0.04, 0.02]],
+      faces: [[C.feet, 0, 1, 4], [C.feet, 1, 2, 4], [C.beakFold, 2, 3, 4], [C.beakFold, 3, 0, 4], [C.beakFold, 0, 1, 2, 3]] },
+  );
+  for (const side of [-1, 1]) part(foot, group, [side * 0.13, 0, 0.04]);
+
+  let hop = 0;
+  let time = 0;
+  // moving: 쫓아오는 중인지, still: 움직임 줄이기 설정인지
+  function update(moving, delta, still) {
+    time += delta;
+    if (moving && !still) hop += delta * 9;
+    else hop = 0;
+    const jump = Math.abs(Math.sin(hop));
+    body.position.y = jump * 0.2;
+    body.rotation.x = moving && !still ? 0.18 : 0; // 앞으로 몸을 숙이고 달려든다
+    body.scale.set(1 + (1 - jump) * 0.06 * (moving ? 1 : 0), 1 - (1 - jump) * 0.08 * (moving ? 1 : 0), 1);
+    // 뛸 때는 망토 자락이 뒤로 살짝 날린다
+    cape.rotation.x = still ? 0 : (moving ? 0.12 + jump * 0.1 + Math.sin(time * 12) * 0.04 : Math.sin(time * 2) * 0.02);
+    for (const { side, mesh } of wings) {
+      mesh.rotation.z = side * (0.25 + (still ? 0 : (moving ? Math.abs(Math.sin(hop)) * 0.7 : 0)));
+    }
+    head.rotation.z = still ? 0 : Math.sin(time * 3) * 0.06;
+  }
+
+  return { group, update };
+}
+
+// ── 목표: 겹겹이 쌓인 종이 산봉우리와 꼭대기 깃발 ──
+function createSummit(THREE, kit) {
+  const { fold, flat, part } = kit;
+  const group = new THREE.Group();
+  const stand = new THREE.Group(); // 다가가면 팝업북처럼 일어서는 부분
+  group.add(stand);
+
+  // 산 하나: 밑동 고리, 중턱 고리, 꼭대기. 중턱 위는 눈 덮인 흰 종이다.
+  function peak(x, z, radius, height, [color, shade, cap, capShade], seed) {
+    const sides = 7;
+    const random = (k) => cellRandom(seed, k, 9);
+    const points = [];
+    for (let i = 0; i < sides; i++) {
+      const angle = (i / sides) * Math.PI * 2 + random(i) * 0.3;
+      const wobble = 0.85 + random(i + 10) * 0.3;
+      points.push([x + Math.sin(angle) * radius * wobble, 0, z + Math.cos(angle) * radius * wobble]);
+    }
+    for (let i = 0; i < sides; i++) {
+      const angle = (i / sides) * Math.PI * 2 + 0.2 + random(i + 20) * 0.3;
+      const ring = radius * (0.34 + random(i + 30) * 0.1);
+      points.push([x + Math.sin(angle) * ring, height * (0.58 + random(i + 40) * 0.08), z + Math.cos(angle) * ring]);
+    }
+    points.push([x + (random(50) - 0.5) * 0.2, height, z + (random(51) - 0.5) * 0.2]);
+    const faces = [[color, ...Array.from({ length: sides }, (_, i) => i)]];
+    for (let i = 0; i < sides; i++) {
+      const next = (i + 1) % sides;
+      faces.push([i % 2 ? shade : color, i, next, next + sides], [i % 2 ? color : shade, i, next + sides, i + sides]);
+      faces.push([i % 2 ? capShade : cap, i + sides, next + sides, sides * 2]);
+    }
+    return { points, faces };
+  }
+  const SNOW = ['#ffffff', '#e4ebf2'];
+  part(fold(
+    peak(0, -1.3, 2.4, 3.9, ['#7aa58a', '#5d8a72', ...SNOW], 1),
+    peak(-1.9, 0.1, 1.55, 2.6, ['#8fb7cc', '#6c97b0', ...SNOW], 2),
+    peak(1.85, -0.2, 1.65, 2.95, ['#9cc28b', '#7aa56c', ...SNOW], 3),
+    peak(0.35, 1.3, 1.05, 1.55, ['#b7cf8f', '#94b26f', ...SNOW], 4),
+  ), stand);
+
+  // 꼭대기의 깃대와 작은 종이 깃발
+  const top = [0, 3.9, -1.3];
+  part(fold(flat([[-0.03, 0], [0.03, 0], [0.03, 1.0], [-0.03, 1.0]], 0.06, ['#8a5a3a', '#6e4630'])), stand, top);
+  const flag = part(fold(
+    flat([[0, 0], [0, 0.42], [0.62, 0.24]], 0.03, ['#ef5a4d', '#d8433a', '#c23a32']),
+    flat([[0.04, 0.1], [0.04, 0.32], [0.36, 0.22]], 0.04, ['#ffd25e', '#f1b93c']),
+  ), stand, [top[0] + 0.03, top[1] + 0.55, top[2]]);
+
+  // 따뜻한 노란 빛무리. 안개를 뚫고 멀리서도 보이게 한다
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const context = canvas.getContext('2d');
+  const gradient = context.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gradient.addColorStop(0, 'rgba(255, 236, 160, 1)');
+  gradient.addColorStop(0.35, 'rgba(255, 214, 110, 0.55)');
+  gradient.addColorStop(1, 'rgba(255, 200, 90, 0)');
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 128, 128);
+  const glowTexture = new THREE.CanvasTexture(canvas);
+  glowTexture.colorSpace = THREE.SRGBColorSpace;
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTexture, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending,
+  }));
+  glow.position.set(top[0], top[1] + 0.7, top[2] - 0.4);
+  glow.scale.setScalar(5);
+  group.add(glow);
+
+  let standing = 0;
+  let time = 0;
+  // distance: 캐릭터까지의 거리
+  function update(distance, delta, still) {
+    time += delta;
+    // 가까워지면 일어서고, 멀어지면 다시 눕는다
+    const wanted = distance < SUMMIT_POPUP ? 1 : 0;
+    standing = still ? wanted : Math.min(Math.max(standing + (wanted ? delta : -delta) / 0.9, 0), 1);
+    stand.visible = standing > 0;
+    stand.scale.set(1, Math.max(still ? standing : springUp(standing), 0.001), 1);
+    flag.rotation.y = still ? 0 : Math.sin(time * 3.2) * 0.3;
+    flag.rotation.z = still ? 0 : Math.sin(time * 5.1) * 0.05;
+    const pulse = still ? 1 : 1 + Math.sin(time * 2) * 0.08;
+    glow.scale.setScalar(5 * pulse);
+    // 멀리서는 또렷한 표지, 가까이 서면 산과 깃발이 하얗게 바래지 않도록 은은하게
+    glow.material.opacity = 0.75 - 0.35 * standing;
+  }
+
+  return { group, update };
+}
+
+// ── 종이 꽃가루 ──
+function createConfetti(THREE) {
+  const COUNT = 220;
+  const palette = ['#ef6f6c', '#f7c548', '#6cc3d5', '#9ad27f', '#c79bf2', '#ff9fc4', '#ffffff'].map((c) => new THREE.Color(c));
+  const mesh = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(0.13, 0.085),
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+    COUNT,
+  );
+  mesh.frustumCulled = false;
+  mesh.visible = false;
+  for (let i = 0; i < COUNT; i++) mesh.setColorAt(i, palette[i % palette.length]);
+  const pieces = Array.from({ length: COUNT }, () => ({
+    position: new THREE.Vector3(), velocity: new THREE.Vector3(), spin: new THREE.Vector3(), turn: new THREE.Euler(),
+  }));
+  const matrix = new THREE.Matrix4();
+  const rotation = new THREE.Quaternion();
+  const one = new THREE.Vector3(1, 1, 1);
+  let life = 0;
+
+  function burst(origin) {
+    life = 6;
+    mesh.visible = true;
+    for (const piece of pieces) {
+      const angle = Math.random() * Math.PI * 2;
+      const out = 1.5 + Math.random() * 3.5;
+      piece.position.copy(origin);
+      piece.velocity.set(Math.cos(angle) * out, 4 + Math.random() * 4.5, Math.sin(angle) * out);
+      piece.spin.set(Math.random() * 12 - 6, Math.random() * 12 - 6, Math.random() * 12 - 6);
+      piece.turn.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    }
+  }
+  function clear() {
+    life = 0;
+    mesh.visible = false;
+  }
+  function update(delta) {
+    if (life <= 0) return;
+    life -= delta;
+    if (life <= 0) {
+      clear();
+      return;
+    }
+    pieces.forEach((piece, i) => {
+      if (piece.position.y > 0.02) {
+        // 종이라 공기에 걸려 천천히 팔랑이며 떨어진다
+        piece.velocity.y -= 7 * delta;
+        piece.velocity.multiplyScalar(Math.exp(-1.6 * delta));
+        piece.velocity.y = Math.max(piece.velocity.y, -1.6);
+        piece.position.addScaledVector(piece.velocity, delta);
+        piece.turn.x += piece.spin.x * delta;
+        piece.turn.y += piece.spin.y * delta;
+        piece.turn.z += piece.spin.z * delta;
+      } else {
+        piece.position.y = 0.02;
+        piece.turn.x = -Math.PI / 2; // 바닥에 납작하게 내려앉는다
+      }
+      matrix.compose(piece.position, rotation.setFromEuler(piece.turn), one);
+      mesh.setMatrixAt(i, matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  return { mesh, burst, clear, update };
 }
 
 // ── 눈 밟는 발소리 ──
